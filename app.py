@@ -1,6 +1,8 @@
 import tkinter as tk
 from tkinter import ttk
 
+from views import ActiveJobsPage, EmployeesPage, ReportsPage
+
 
 class AssignmentForm(ttk.Frame):
     def __init__(self, parent):
@@ -22,7 +24,12 @@ class AssignmentForm(ttk.Frame):
 
 
 class SalonApp(tk.Tk):
-    PAGES = ("Penugasan", "Pekerjaan aktif", "Data karyawan", "Laporan")
+    PAGES = {
+        "Penugasan": AssignmentForm,
+        "Pekerjaan aktif": ActiveJobsPage,
+        "Data karyawan": EmployeesPage,
+        "Laporan": ReportsPage,
+    }
 
     def __init__(self):
         super().__init__()
@@ -53,10 +60,8 @@ class SalonApp(tk.Tk):
         self.page_title = ttk.Label(content, style="Heading.TLabel")
         self.page_title.pack(anchor="w")
 
-        self.assignment_form = AssignmentForm(content)
-        self.placeholder = ttk.Label(
-            content, text="Dalam pengembangan", style="Page.TLabel",
-        )
+        self.pages = {name: page_class(content) for name, page_class in self.PAGES.items()}
+        self.visible_page = None
         self.show_page("Penugasan")
 
     def configure_styles(self):
@@ -100,7 +105,6 @@ class SalonApp(tk.Tk):
         ])
 
         style.configure("Page.TFrame", background=canvas)
-        style.configure("Page.TLabel", background=canvas, foreground="#4D4D4D")
         style.configure(
             "Heading.TLabel", background=canvas, foreground=ink,
             font=("TkDefaultFont", 28, "bold"),
@@ -112,6 +116,7 @@ class SalonApp(tk.Tk):
             "Card.background", "image", self.card_background, border=7, sticky="nsew",
         )
         style.layout("Card.TFrame", [("Card.background", {"sticky": "nsew"})])
+        style.configure("Fields.TFrame", background="white")
         style.configure("Field.TLabel", background="white", foreground=ink)
         style.configure(
             "CardTitle.TLabel", background="white", foreground=ink,
@@ -148,12 +153,10 @@ class SalonApp(tk.Tk):
         for page, button in self.navigation.items():
             button.state(["selected" if page == name else "!selected"])
 
-        if name == "Penugasan":
-            self.placeholder.pack_forget()
-            self.assignment_form.pack(fill="x", pady=(20, 0))
-        else:
-            self.assignment_form.pack_forget()
-            self.placeholder.pack(anchor="w", pady=(8, 0))
+        if self.visible_page is not None:
+            self.visible_page.pack_forget()
+        self.visible_page = self.pages[name]
+        self.visible_page.pack(fill="both", expand=name != "Penugasan", pady=(20, 0))
 
 
 if __name__ == "__main__":
