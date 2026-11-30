@@ -18,6 +18,8 @@ def make():
     r.add_karyawan(2, "Dewi", akumulasi=200000, skills=SK)
     r.add_karyawan(3, "Budi", akumulasi=0, skills={2: "Junior"})   # skill beda
     r.add_karyawan(4, "Kasir", role="Kasir", akumulasi=0, skills=SK)  # role salah
+    r.add_karyawan(9, "Owner", role="Manager")
+    r.find_or_create_customer("A", "081")
     return r, SalonService(r)
 
 

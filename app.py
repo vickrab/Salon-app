@@ -1,41 +1,52 @@
+import os
+from pathlib import Path
+import sys
 import tkinter as tk
-from tkinter import ttk
+from tkinter import simpledialog, ttk
 
 from views import ActiveJobsPage, EmployeesPage, ReportsPage
-
-
-class AssignmentForm(ttk.Frame):
-    def __init__(self, parent):
-        super().__init__(parent, style="Card.TFrame", padding=36)
-        ttk.Label(self, text="Detail layanan", style="CardTitle.TLabel").pack(
-            anchor="w", pady=(0, 26),
-        )
-
-        ttk.Label(self, text="Nama layanan", style="Field.TLabel").pack(anchor="w")
-        ttk.Entry(self, style="Form.TEntry").pack(fill="x", pady=(8, 20))
-
-        ttk.Label(self, text="Harga layanan (Rp)", style="Field.TLabel").pack(anchor="w")
-        ttk.Entry(self, style="Form.TEntry").pack(fill="x", pady=(8, 0))
-
-        ttk.Separator(self, style="Form.TSeparator").pack(fill="x", pady=(28, 21))
-        ttk.Button(
-            self, text="Cari karyawan", style="Search.TButton", state="disabled",
-        ).pack(anchor="w")
+from booking_views import AssignmentForm, BookingPage, BookingQueuePage, BookingStatusPage
+from salon_pos.client import SalonApi
 
 
 class SalonApp(tk.Tk):
-    PAGES = {
-        "Penugasan": AssignmentForm,
-        "Pekerjaan aktif": ActiveJobsPage,
-        "Data karyawan": EmployeesPage,
-        "Laporan": ReportsPage,
-    }
-
-    def __init__(self):
+    def __init__(self, *, customer=False, employee=False, api=None):
+        # Bundled Windows Python can miss Tcl/Tk's location when launched from a venv.
+        for variable, folder in (("TCL_LIBRARY", f"tcl{tk.TclVersion}"), ("TK_LIBRARY", f"tk{tk.TkVersion}")):
+            library = Path(sys.base_prefix) / "tcl" / folder
+            if library.is_dir():
+                os.environ.setdefault(variable, str(library))
         super().__init__()
-        self.title("Salon POS")
-        self.geometry("1000x644")
-        self.minsize(740, 540)
+        self._refresh_timer = None
+        role = "Customer" if customer else "Karyawan" if employee else "Owner"
+        self.title("Salon POS - " + role)
+        if api is None:
+            key = None
+            if not customer:
+                key = os.getenv("EMPLOYEE_API_KEY" if employee else "MANAGER_API_KEY")
+                if not key:
+                    self.withdraw()
+                    key = simpledialog.askstring("Akses " + role, "Masukkan kunci akses " + role.lower(), show="*", parent=self)
+                    if not key:
+                        self.destroy()
+                        return
+                    self.deiconify()
+            api = SalonApi(owner=not customer and not employee, employee=employee, key=key)
+        if customer:
+            pages = {"Booking": lambda p: BookingPage(p, api, self.booked),
+                     "Status kunjungan": lambda p: BookingStatusPage(p, api)}
+        elif employee:
+            pages = {"Pekerjaan & komisi": lambda p: ActiveJobsPage(p, api, employee=True)}
+        else:
+            pages = {
+                "Antrean booking": lambda p: BookingQueuePage(p, api, self.open_assignment),
+                "Penugasan": lambda p: AssignmentForm(p, api, lambda: self.show_page("Pekerjaan aktif")),
+                "Pekerjaan aktif": lambda p: ActiveJobsPage(p, api),
+                "Data karyawan": lambda p: EmployeesPage(p, api),
+                "Laporan": lambda p: ReportsPage(p, api),
+            }
+        self.geometry("1100x740")
+        self.minsize(1000, 700)
         self.configure_styles()
 
         sidebar = ttk.Frame(self, style="Sidebar.TFrame", width=232, padding=(16, 20))
@@ -46,7 +57,7 @@ class SalonApp(tk.Tk):
             anchor="w", padx=24, pady=(0, 20),
         )
         self.navigation = {}
-        for page in self.PAGES:
+        for page in pages:
             button = ttk.Button(
                 sidebar, text=page, style="Nav.TButton",
                 command=lambda name=page: self.show_page(name),
@@ -60,9 +71,32 @@ class SalonApp(tk.Tk):
         self.page_title = ttk.Label(content, style="Heading.TLabel")
         self.page_title.pack(anchor="w")
 
-        self.pages = {name: page_class(content) for name, page_class in self.PAGES.items()}
+        self.pages = {name: page_class(content) for name, page_class in pages.items()}
         self.visible_page = None
+        self.show_page(next(iter(pages)))
+        self._refresh_timer = self.after(5000, self.refresh_visible)
+
+    def booked(self, row):
+        self.pages["Status kunjungan"].remember(row)
+        self.show_page("Status kunjungan")
+
+    def open_assignment(self, row):
+        self.pages["Penugasan"].set_booking(row)
         self.show_page("Penugasan")
+
+    def refresh_visible(self):
+        if getattr(self.visible_page, "auto_refresh", False) and not self.visible_page.busy:
+            self.visible_page.refresh()
+        self._refresh_timer = self.after(5000, self.refresh_visible)
+
+    def destroy(self):
+        if getattr(self, "_refresh_timer", None):
+            self.after_cancel(self._refresh_timer)
+        # Release Tk images on the GUI thread before a network worker can collect them.
+        if hasattr(self, "nav_backgrounds"):
+            self.nav_backgrounds.clear()
+            self.card_background = None
+        super().destroy()
 
     def configure_styles(self):
         style = ttk.Style(self)
@@ -157,7 +191,16 @@ class SalonApp(tk.Tk):
             self.visible_page.pack_forget()
         self.visible_page = self.pages[name]
         self.visible_page.pack(fill="both", expand=name != "Penugasan", pady=(20, 0))
+        if hasattr(self.visible_page, "refresh"):
+            self.visible_page.refresh()
 
 
 if __name__ == "__main__":
-    SalonApp().mainloop()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Salon POS desktop")
+    roles = parser.add_mutually_exclusive_group()
+    roles.add_argument("--customer", action="store_true", help="Buka form booking customer")
+    roles.add_argument("--employee", action="store_true", help="Buka pekerjaan dan komisi karyawan")
+    args = parser.parse_args()
+    SalonApp(customer=args.customer, employee=args.employee).mainloop()

@@ -1,10 +1,15 @@
 """Repository in-memory (test/demo). Meniru perilaku trigger DB."""
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 
-from .errors import Conflict, NotFound
-from .repository import SalonRepository
+from .errors import Conflict, Invalid, NotFound
+from .repository import SalonRepository, validate_assignment_context
 
 EPOCH = datetime(1970, 1, 1)
+
+
+def salon_now():
+    return datetime.now(timezone(timedelta(hours=7))).replace(tzinfo=None)
 
 
 class MemoryRepository(SalonRepository):
@@ -20,18 +25,21 @@ class MemoryRepository(SalonRepository):
     # --- helper seeding ---
     def add_karyawan(self, id_, nama, role="Stylist", akumulasi=0.0, komisi=30.0, skills=None, last=EPOCH):
         self.karyawan[id_] = dict(id_karyawan=id_, nama=nama, role=role, status_tersedia=True,
-                                  akumulasi_nilai=akumulasi, persentase_komisi=komisi,
+                                  akumulasi_nilai=Decimal(str(akumulasi)), persentase_komisi=Decimal(str(komisi)),
                                   rating_rata_rata=0.0, last_assigned_at=last)
         self.skills[id_] = dict(skills or {})
 
     def add_layanan(self, id_, nama, id_skill, harga=100000):
         self.layanan[id_] = dict(id_layanan=id_, nama_layanan=nama, id_skill_dibutuhkan=id_skill,
-                                 harga_dasar=harga, kategori="Umum", estimasi_durasi_menit=30)
+                                 harga_dasar=Decimal(str(harga)), kategori="Umum", estimasi_durasi_menit=30)
 
     # --- interface ---
     def list_layanan(self): return list(self.layanan.values())
     def get_layanan(self, i): return self.layanan.get(i)
-    def list_karyawan(self): return list(self.karyawan.values())
+    def list_karyawan(self):
+        return [dict(k, kontak=k.get("kontak", ""), skills=", ".join(
+            f"Skill {s} ({level})" for s, level in self.skills[k["id_karyawan"]].items()))
+            for k in self.karyawan.values()]
 
     def find_or_create_customer(self, nama, no_hp):
         for c in self.customers.values():
@@ -57,6 +65,19 @@ class MemoryRepository(SalonRepository):
 
     def create_penugasan(self, id_customer, id_manager, id_layanan, id_karyawan, harga,
                          id_reservasi=None, id_transaksi=None):
+        transaction = self.transaksi.get(id_transaksi)
+        if id_transaksi is not None and not transaction:
+            raise NotFound("Transaksi tidak ditemukan")
+        if transaction and id_reservasi is None:
+            id_reservasi = transaction["id_reservasi"]
+        booking = self.reservasi.get(id_reservasi)
+        if id_reservasi is not None and not booking:
+            raise NotFound("Reservasi tidak ditemukan")
+        validate_assignment_context(booking, transaction, id_customer, id_layanan, id_reservasi)
+        if self.karyawan.get(id_manager, {}).get("role") != "Manager":
+            raise Invalid("Pilih owner/manager yang valid")
+        if id_customer not in self.customers:
+            raise NotFound("Customer tidak ditemukan")
         k = self.karyawan.get(id_karyawan)
         if not k:
             raise NotFound("Karyawan tidak ditemukan")
@@ -67,22 +88,36 @@ class MemoryRepository(SalonRepository):
             self.transaksi[id_transaksi] = dict(id_transaksi=id_transaksi, id_customer=id_customer,
                                                 id_reservasi=id_reservasi, id_manager=id_manager,
                                                 total_tagihan=0, metode_pembayaran=None,
-                                                status_pembayaran="Belum Lunas", waktu_transaksi=datetime.now())
+                                                status_pembayaran="Belum Lunas", waktu_transaksi=salon_now(), waktu_bayar=None)
         elif id_transaksi not in self.transaksi:
             raise NotFound("Transaksi tidak ditemukan")
         i = self._next("p")
         self.tugas[i] = dict(id_penugasan=i, id_transaksi=id_transaksi, id_layanan=id_layanan,
                              id_karyawan=id_karyawan, harga_disepakati=harga, komisi_tercatat=0,
-                             waktu_mulai=datetime.now(), waktu_selesai=None,
+                             waktu_mulai=salon_now(), waktu_selesai=None,
                              status_tugas="Proses", rating_customer=None)
-        k["status_tersedia"], k["last_assigned_at"] = False, datetime.now()  # = trigger assign
+        k["status_tersedia"], k["last_assigned_at"] = False, salon_now()  # = trigger assign
         if id_reservasi in self.reservasi:
             self.reservasi[id_reservasi]["status_antrean"] = "Diproses"
+            if not self.reservasi[id_reservasi].get("id_layanan"):
+                self.reservasi[id_reservasi]["id_layanan"] = id_layanan
         self._refresh_total(id_transaksi)
         return self.tugas[i]
 
-    def list_penugasan(self, status=None):
-        return [p for p in self.tugas.values() if status is None or p["status_tugas"] == status]
+    def list_penugasan(self, status=None, id_karyawan=None, id_reservasi=None):
+        rows = []
+        for p in reversed(list(self.tugas.values())):
+            t = self.transaksi[p["id_transaksi"]]
+            if (status is not None and p["status_tugas"] != status or
+                    id_karyawan is not None and p["id_karyawan"] != id_karyawan or
+                    id_reservasi is not None and t["id_reservasi"] != id_reservasi):
+                continue
+            rows.append(dict(p, nama_layanan=self.layanan[p["id_layanan"]]["nama_layanan"],
+                             nama_karyawan=self.karyawan[p["id_karyawan"]]["nama"],
+                             nama_lengkap=self.customers[t["id_customer"]]["nama_lengkap"],
+                             id_reservasi=t["id_reservasi"], status_pembayaran=t["status_pembayaran"],
+                             total_tagihan=t["total_tagihan"], waktu_bayar=t["waktu_bayar"]))
+        return rows
 
     def _get_proses(self, i):
         p = self.tugas.get(i)
@@ -95,8 +130,8 @@ class MemoryRepository(SalonRepository):
     def selesai(self, i, rating=None):
         p = self._get_proses(i)
         k = self.karyawan[p["id_karyawan"]]
-        p.update(status_tugas="Selesai", rating_customer=rating, waktu_selesai=datetime.now(),
-                 komisi_tercatat=p["harga_disepakati"] * k["persentase_komisi"] / 100)
+        p.update(status_tugas="Selesai", rating_customer=rating, waktu_selesai=salon_now(),
+                 komisi_tercatat=(p["harga_disepakati"] * k["persentase_komisi"] / 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
         k["akumulasi_nilai"] += p["harga_disepakati"]
         k["status_tersedia"] = True
         if rating is not None:
@@ -110,7 +145,24 @@ class MemoryRepository(SalonRepository):
         p["status_tugas"] = "Dibatalkan"
         self.karyawan[p["id_karyawan"]]["status_tersedia"] = True
         self._refresh_total(p["id_transaksi"])
+        if not any(j["id_transaksi"] == p["id_transaksi"] and j["status_tugas"] != "Dibatalkan" for j in self.tugas.values()):
+            t = self.transaksi[p["id_transaksi"]]
+            t["status_pembayaran"] = "Batal"
+            if t["id_reservasi"] in self.reservasi:
+                self.reservasi[t["id_reservasi"]]["status_antrean"] = "Batal"
         return p
+
+    def rate_job(self, id_penugasan, rating):
+        job = self.tugas.get(id_penugasan)
+        if not job:
+            raise NotFound("Pekerjaan tidak ditemukan")
+        if job["status_tugas"] != "Selesai" or job["rating_customer"] is not None:
+            raise Conflict("Rating hanya dapat diberikan sekali untuk pekerjaan selesai")
+        job["rating_customer"] = rating
+        ratings = [j["rating_customer"] for j in self.tugas.values() if j["id_karyawan"] == job["id_karyawan"]
+                   and j["status_tugas"] == "Selesai" and j["rating_customer"] is not None]
+        self.karyawan[job["id_karyawan"]]["rating_rata_rata"] = round(sum(ratings) / len(ratings), 2)
+        return job
 
     def bayar(self, id_transaksi, metode):
         t = self.transaksi.get(id_transaksi)
@@ -120,13 +172,41 @@ class MemoryRepository(SalonRepository):
             raise Conflict(f"Transaksi sudah {t['status_pembayaran']}")
         if any(p["id_transaksi"] == id_transaksi and p["status_tugas"] == "Proses" for p in self.tugas.values()):
             raise Conflict("Masih ada layanan yang belum selesai")
-        t.update(status_pembayaran="Lunas", metode_pembayaran=metode)
+        if not any(p["id_transaksi"] == id_transaksi and p["status_tugas"] == "Selesai" for p in self.tugas.values()):
+            raise Conflict("Tidak ada layanan selesai untuk dibayar")
+        t.update(status_pembayaran="Lunas", metode_pembayaran=metode, waktu_bayar=salon_now())
         if t["id_reservasi"] in self.reservasi:
             self.reservasi[t["id_reservasi"]]["status_antrean"] = "Selesai"
         return t
 
     def list_reservasi(self, status=None):
-        return [r for r in self.reservasi.values() if status is None or r["status_antrean"] == status]
+        rows = [dict(r, nama_lengkap=self.customers[r["id_customer"]]["nama_lengkap"],
+                     no_hp=self.customers[r["id_customer"]]["no_hp"],
+                     nama_layanan=self.layanan.get(r.get("id_layanan"), {}).get("nama_layanan"))
+                for r in self.reservasi.values() if status is None or r["status_antrean"] == status]
+        return sorted(rows, key=lambda r: (r["waktu_booking"], r["id_reservasi"]))
+
+    def get_reservasi(self, id_reservasi):
+        return self.reservasi.get(id_reservasi)
+
+    def create_booking(self, nama, no_hp, id_layanan, waktu_booking, catatan=None, tipe="Booking", token_hash=None):
+        customer = self.find_or_create_customer(nama, no_hp)
+        if any(r["id_customer"] == customer["id_customer"] and (r["waktu_booking"] == waktu_booking
+               or tipe == "Walk-in" and r["tipe_kedatangan"] == "Walk-in")
+               and r["status_antrean"] in ("Menunggu", "Diproses") for r in self.reservasi.values()):
+            raise Conflict("Sudah ada booking aktif untuk customer pada waktu tersebut")
+        row = self.create_reservasi(customer["id_customer"], waktu_booking, tipe, catatan)
+        row["id_layanan"] = id_layanan
+        row["token_hash"] = token_hash
+        return row
+
+    def cancel_booking(self, id_reservasi):
+        row = self.reservasi.get(id_reservasi)
+        if not row:
+            raise NotFound("Reservasi tidak ditemukan")
+        if row["status_antrean"] != "Menunggu":
+            raise Conflict("Hanya antrean Menunggu yang dapat dibatalkan di sini")
+        return self.update_reservasi(id_reservasi, "Batal")
 
     def create_reservasi(self, id_customer, waktu_booking, tipe, catatan=None):
         i = self._next("r")
@@ -147,7 +227,7 @@ class MemoryRepository(SalonRepository):
 
     def laporan_keuangan(self, start, end):
         ts = [t for t in self.transaksi.values()
-              if t["status_pembayaran"] == "Lunas" and self._in(t["waktu_transaksi"], start, end)]
+              if t["status_pembayaran"] == "Lunas" and self._in(t.get("waktu_bayar") or t["waktu_transaksi"], start, end)]
         ids = {t["id_transaksi"] for t in ts}
         komisi = sum(p["komisi_tercatat"] for p in self.tugas.values()
                      if p["id_transaksi"] in ids and p["status_tugas"] == "Selesai")

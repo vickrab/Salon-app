@@ -3,7 +3,23 @@ from contextlib import contextmanager
 from datetime import date, timedelta
 import os
 
-from .errors import Conflict, NotFound
+from .errors import Conflict, Invalid, NotFound
+
+
+def validate_assignment_context(booking, transaction, id_customer, id_layanan, id_reservasi):
+    if transaction:
+        if transaction["status_pembayaran"] != "Belum Lunas":
+            raise Conflict("Transaksi sudah ditutup")
+        if transaction["id_customer"] != id_customer or transaction["id_reservasi"] != id_reservasi:
+            raise Invalid("Customer/reservasi tidak sesuai transaksi")
+    if booking:
+        expected = "Diproses" if transaction else "Menunggu"
+        if booking["status_antrean"] != expected:
+            raise Conflict("Reservasi sudah diproses atau ditutup")
+        if booking["id_customer"] != id_customer:
+            raise Invalid("Customer tidak sesuai reservasi")
+        if not transaction and booking.get("id_layanan") not in (None, id_layanan):
+            raise Invalid("Layanan tidak sesuai reservasi")
 
 
 class SalonRepository(ABC):
@@ -21,7 +37,7 @@ class SalonRepository(ABC):
     def create_penugasan(self, id_customer, id_manager, id_layanan, id_karyawan,
                          harga, id_reservasi=None, id_transaksi=None): ...
     @abstractmethod
-    def list_penugasan(self, status=None): ...
+    def list_penugasan(self, status=None, id_karyawan=None, id_reservasi=None): ...
     @abstractmethod
     def selesai(self, id_penugasan, rating=None): ...
     @abstractmethod
@@ -31,7 +47,15 @@ class SalonRepository(ABC):
     @abstractmethod
     def list_reservasi(self, status=None): ...
     @abstractmethod
+    def get_reservasi(self, id_reservasi): ...
+    @abstractmethod
     def create_reservasi(self, id_customer, waktu_booking, tipe, catatan=None): ...
+    @abstractmethod
+    def create_booking(self, nama, no_hp, id_layanan, waktu_booking, catatan=None, tipe="Booking", token_hash=None): ...
+    @abstractmethod
+    def cancel_booking(self, id_reservasi): ...
+    @abstractmethod
+    def rate_job(self, id_penugasan, rating): ...
     @abstractmethod
     def update_reservasi(self, id_reservasi, status): ...
     @abstractmethod
@@ -53,6 +77,7 @@ class PostgresRepository(SalonRepository):
         conn = psycopg2.connect(self.dsn)
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SET TIME ZONE 'Asia/Jakarta'")
                 yield cur
             conn.commit()
         except Exception:
@@ -83,9 +108,10 @@ class PostgresRepository(SalonRepository):
         return self._one("SELECT * FROM layanan_salon WHERE id_layanan=%s", (id_layanan,))
 
     def list_karyawan(self):
-        return self._all("""SELECT id_karyawan, nama, role, status_tersedia, akumulasi_nilai,
-                            persentase_komisi, rating_rata_rata, last_assigned_at
-                            FROM karyawan ORDER BY id_karyawan""")
+        return self._all("""SELECT k.*, COALESCE((SELECT string_agg(s.nama_skill, ', ' ORDER BY s.nama_skill)
+                            FROM karyawan_skills ks JOIN skills s USING (id_skill)
+                            WHERE ks.id_karyawan=k.id_karyawan),'') AS skills
+                            FROM karyawan k ORDER BY k.id_karyawan""")
 
     def find_or_create_customer(self, nama, no_hp):
         row = self._one("SELECT * FROM customers WHERE no_hp=%s", (no_hp,))
@@ -109,6 +135,26 @@ class PostgresRepository(SalonRepository):
     def create_penugasan(self, id_customer, id_manager, id_layanan, id_karyawan,
                          harga, id_reservasi=None, id_transaksi=None):
         with self._cur() as c:
+            transaction = booking = None
+            if id_transaksi is not None:
+                c.execute("SELECT * FROM transaksi_header WHERE id_transaksi=%s FOR UPDATE", (id_transaksi,))
+                transaction = c.fetchone()
+                if not transaction:
+                    raise NotFound("Transaksi tidak ditemukan")
+                if id_reservasi is None:
+                    id_reservasi = transaction["id_reservasi"]
+            if id_reservasi is not None:
+                c.execute("SELECT * FROM reservasi_antrean WHERE id_reservasi=%s FOR UPDATE", (id_reservasi,))
+                booking = c.fetchone()
+                if not booking:
+                    raise NotFound("Reservasi tidak ditemukan")
+            validate_assignment_context(booking, transaction, id_customer, id_layanan, id_reservasi)
+            c.execute("SELECT id_karyawan FROM karyawan WHERE id_karyawan=%s AND role='Manager'", (id_manager,))
+            if not c.fetchone():
+                raise Invalid("Pilih owner/manager yang valid")
+            c.execute("SELECT id_customer FROM customers WHERE id_customer=%s", (id_customer,))
+            if not c.fetchone():
+                raise NotFound("Customer tidak ditemukan")
             c.execute("SELECT status_tersedia FROM karyawan WHERE id_karyawan=%s FOR UPDATE", (id_karyawan,))
             k = c.fetchone()
             if not k:
@@ -125,8 +171,8 @@ class PostgresRepository(SalonRepository):
                       (id_transaksi, id_layanan, id_karyawan, harga))
             row = c.fetchone()
             if id_reservasi:
-                c.execute("UPDATE reservasi_antrean SET status_antrean='Diproses' WHERE id_reservasi=%s",
-                          (id_reservasi,))
+                c.execute("UPDATE reservasi_antrean SET status_antrean='Diproses', id_layanan=COALESCE(id_layanan,%s) WHERE id_reservasi=%s",
+                          (id_layanan, id_reservasi))
             self._refresh_total(c, id_transaksi)
             return row
 
@@ -137,13 +183,27 @@ class PostgresRepository(SalonRepository):
                        WHERE id_transaksi=%s AND status_tugas <> 'Dibatalkan'),0)
                      WHERE id_transaksi=%s""", (id_transaksi, id_transaksi))
 
-    def list_penugasan(self, status=None):
-        if status:
-            return self._all("SELECT * FROM detail_penugasan WHERE status_tugas=%s ORDER BY id_penugasan", (status,))
-        return self._all("SELECT * FROM detail_penugasan ORDER BY id_penugasan")
+    def list_penugasan(self, status=None, id_karyawan=None, id_reservasi=None):
+        sql = """SELECT d.*, l.nama_layanan, k.nama AS nama_karyawan, c.nama_lengkap,
+                 t.id_reservasi, t.status_pembayaran, t.total_tagihan, t.waktu_bayar
+                 FROM detail_penugasan d JOIN transaksi_header t USING (id_transaksi)
+                 JOIN layanan_salon l USING (id_layanan) JOIN karyawan k ON k.id_karyawan=d.id_karyawan
+                 JOIN customers c ON c.id_customer=t.id_customer WHERE TRUE"""
+        params = []
+        for field, value in (("d.status_tugas", status), ("d.id_karyawan", id_karyawan), ("t.id_reservasi", id_reservasi)):
+            if value is not None:
+                sql += f" AND {field}=%s"
+                params.append(value)
+        return self._all(sql + " ORDER BY d.id_penugasan DESC", params)
 
     def _finish(self, id_penugasan, new_status, rating=None):
         with self._cur() as c:
+            c.execute("SELECT id_transaksi FROM detail_penugasan WHERE id_penugasan=%s", (id_penugasan,))
+            job = c.fetchone()
+            if not job:
+                raise NotFound("Penugasan tidak ditemukan")
+            c.execute("SELECT * FROM transaksi_header WHERE id_transaksi=%s FOR UPDATE", (job["id_transaksi"],))
+            transaction = c.fetchone()
             c.execute("SELECT * FROM detail_penugasan WHERE id_penugasan=%s FOR UPDATE", (id_penugasan,))
             row = c.fetchone()
             if not row:
@@ -155,6 +215,12 @@ class PostgresRepository(SalonRepository):
                          WHERE id_penugasan=%s RETURNING *""", (new_status, rating, id_penugasan))
             out = c.fetchone()
             self._refresh_total(c, out["id_transaksi"])
+            c.execute("SELECT 1 FROM detail_penugasan WHERE id_transaksi=%s AND status_tugas<>'Dibatalkan'",
+                      (out["id_transaksi"],))
+            if not c.fetchone():
+                c.execute("UPDATE transaksi_header SET status_pembayaran='Batal' WHERE id_transaksi=%s", (out["id_transaksi"],))
+                if transaction["id_reservasi"]:
+                    c.execute("UPDATE reservasi_antrean SET status_antrean='Batal' WHERE id_reservasi=%s", (transaction["id_reservasi"],))
             return out
 
     def selesai(self, id_penugasan, rating=None):
@@ -162,6 +228,22 @@ class PostgresRepository(SalonRepository):
 
     def batal(self, id_penugasan):
         return self._finish(id_penugasan, "Dibatalkan")
+
+    def rate_job(self, id_penugasan, rating):
+        with self._cur() as c:
+            c.execute("SELECT * FROM detail_penugasan WHERE id_penugasan=%s FOR UPDATE", (id_penugasan,))
+            job = c.fetchone()
+            if not job:
+                raise NotFound("Pekerjaan tidak ditemukan")
+            if job["status_tugas"] != "Selesai" or job["rating_customer"] is not None:
+                raise Conflict("Rating hanya dapat diberikan sekali untuk pekerjaan selesai")
+            c.execute("SELECT id_karyawan FROM karyawan WHERE id_karyawan=%s FOR UPDATE", (job["id_karyawan"],))
+            c.execute("UPDATE detail_penugasan SET rating_customer=%s WHERE id_penugasan=%s RETURNING *", (rating, id_penugasan))
+            row = c.fetchone()
+            c.execute("""UPDATE karyawan SET rating_rata_rata=(SELECT AVG(rating_customer)
+                         FROM detail_penugasan WHERE id_karyawan=%s AND status_tugas='Selesai')
+                         WHERE id_karyawan=%s""", (job["id_karyawan"], job["id_karyawan"]))
+            return row
 
     def bayar(self, id_transaksi, metode):
         with self._cur() as c:
@@ -175,7 +257,10 @@ class PostgresRepository(SalonRepository):
                       (id_transaksi,))
             if c.fetchone()["n"]:
                 raise Conflict("Masih ada layanan yang belum selesai")
-            c.execute("""UPDATE transaksi_header SET status_pembayaran='Lunas', metode_pembayaran=%s
+            c.execute("SELECT 1 FROM detail_penugasan WHERE id_transaksi=%s AND status_tugas='Selesai'", (id_transaksi,))
+            if not c.fetchone():
+                raise Conflict("Tidak ada layanan selesai untuk dibayar")
+            c.execute("""UPDATE transaksi_header SET status_pembayaran='Lunas', metode_pembayaran=%s, waktu_bayar=LOCALTIMESTAMP
                          WHERE id_transaksi=%s RETURNING *""", (metode, id_transaksi))
             out = c.fetchone()
             if t["id_reservasi"]:
@@ -184,10 +269,47 @@ class PostgresRepository(SalonRepository):
             return out
 
     # ---------- reservasi ----------
+    def get_reservasi(self, id_reservasi):
+        return self._one("SELECT * FROM reservasi_antrean WHERE id_reservasi=%s", (id_reservasi,))
+
     def list_reservasi(self, status=None):
+        sql = """SELECT r.*, c.nama_lengkap, c.no_hp, l.nama_layanan
+                 FROM reservasi_antrean r JOIN customers c USING (id_customer)
+                 LEFT JOIN layanan_salon l USING (id_layanan)"""
         if status:
-            return self._all("SELECT * FROM reservasi_antrean WHERE status_antrean=%s ORDER BY waktu_booking", (status,))
-        return self._all("SELECT * FROM reservasi_antrean ORDER BY waktu_booking")
+            sql += " WHERE r.status_antrean=%s"
+        return self._all(sql + " ORDER BY r.waktu_booking, r.id_reservasi", (status,) if status else ())
+
+    def create_booking(self, nama, no_hp, id_layanan, waktu_booking, catatan=None, tipe="Booking", token_hash=None):
+        with self._cur() as c:
+            # Upsert locks the customer row, serializing simultaneous booking submissions.
+            c.execute("""INSERT INTO customers (nama_lengkap, no_hp) VALUES (%s,%s)
+                         ON CONFLICT (no_hp) DO UPDATE SET no_hp=EXCLUDED.no_hp
+                         RETURNING id_customer""", (nama, no_hp))
+            customer_id = c.fetchone()["id_customer"]
+            c.execute("""SELECT id_reservasi FROM reservasi_antrean
+                         WHERE id_customer=%s AND (waktu_booking=%s OR (%s='Walk-in' AND tipe_kedatangan='Walk-in'))
+                         AND status_antrean IN ('Menunggu','Diproses')""", (customer_id, waktu_booking, tipe))
+            if c.fetchone():
+                raise Conflict("Sudah ada booking aktif untuk customer pada waktu tersebut")
+            c.execute("""INSERT INTO reservasi_antrean
+                         (id_customer, id_layanan, waktu_booking, tipe_kedatangan, catatan_request, token_hash)
+                         VALUES (%s,%s,%s,%s,%s,%s) RETURNING *""",
+                      (customer_id, id_layanan, waktu_booking, tipe, catatan, token_hash))
+            return c.fetchone()
+
+    def cancel_booking(self, id_reservasi):
+        with self._cur() as c:
+            c.execute("SELECT status_antrean FROM reservasi_antrean WHERE id_reservasi=%s FOR UPDATE",
+                      (id_reservasi,))
+            row = c.fetchone()
+            if not row:
+                raise NotFound("Reservasi tidak ditemukan")
+            if row["status_antrean"] != "Menunggu":
+                raise Conflict("Hanya antrean Menunggu yang dapat dibatalkan di sini")
+            c.execute("UPDATE reservasi_antrean SET status_antrean='Batal' WHERE id_reservasi=%s RETURNING *",
+                      (id_reservasi,))
+            return c.fetchone()
 
     def create_reservasi(self, id_customer, waktu_booking, tipe, catatan=None):
         return self._one("""INSERT INTO reservasi_antrean (id_customer, waktu_booking, tipe_kedatangan, catatan_request)
@@ -205,11 +327,11 @@ class PostgresRepository(SalonRepository):
         a, b = self._range(start, end)
         r = self._one("""SELECT COUNT(*) AS jumlah_transaksi, COALESCE(SUM(total_tagihan),0) AS total_pendapatan
                          FROM transaksi_header WHERE status_pembayaran='Lunas'
-                         AND waktu_transaksi >= %s AND waktu_transaksi < %s""", (a, b))
+                         AND COALESCE(waktu_bayar,waktu_transaksi) >= %s AND COALESCE(waktu_bayar,waktu_transaksi) < %s""", (a, b))
         k = self._one("""SELECT COALESCE(SUM(d.komisi_tercatat),0) AS total_komisi
                          FROM detail_penugasan d JOIN transaksi_header t USING (id_transaksi)
                          WHERE t.status_pembayaran='Lunas' AND d.status_tugas='Selesai'
-                         AND t.waktu_transaksi >= %s AND t.waktu_transaksi < %s""", (a, b))
+                         AND COALESCE(t.waktu_bayar,t.waktu_transaksi) >= %s AND COALESCE(t.waktu_bayar,t.waktu_transaksi) < %s""", (a, b))
         r["total_komisi"] = k["total_komisi"]
         r["pendapatan_bersih"] = r["total_pendapatan"] - k["total_komisi"]
         return r
