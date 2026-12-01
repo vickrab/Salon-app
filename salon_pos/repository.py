@@ -48,7 +48,7 @@ class SalonRepository(ABC):
     @abstractmethod
     def request_leave(self, id_karyawan, tanggal): ...
     @abstractmethod
-    def live_register(self, nama, no_hp, id_layanan, id_karyawan=None, unhandled=False, email=None, alasan=None, canceled=False): ...
+    def live_register(self, nama, no_hp, id_layanan, id_karyawan=None, unhandled=False, email=None, alasan=None, canceled=False, harga_diharapkan=None): ...
     @abstractmethod
     def live_pay(self, id_transaksi, metode): ...
     @abstractmethod
@@ -82,6 +82,12 @@ class SalonRepository(ABC):
     def list_layanan(self): ...
     @abstractmethod
     def get_layanan(self, id_layanan): ...
+    @abstractmethod
+    def list_skills(self): ...
+    @abstractmethod
+    def create_layanan(self, nama_layanan, kategori, id_skill_dibutuhkan, harga_dasar, estimasi_durasi_menit): ...
+    @abstractmethod
+    def update_harga(self, id_layanan, harga_dasar): ...
     @abstractmethod
     def list_karyawan(self): ...
     @abstractmethod
@@ -281,12 +287,14 @@ class PostgresRepository(SalonRepository):
     def list_customers(self):
         return self._all("SELECT id_customer,nama_lengkap,no_hp,email FROM customers WHERE merged_into IS NULL ORDER BY nama_lengkap,id_customer")
 
-    def live_register(self, nama, no_hp, id_layanan, id_karyawan=None, unhandled=False, email=None, alasan=None, canceled=False):
+    def live_register(self, nama, no_hp, id_layanan, id_karyawan=None, unhandled=False, email=None, alasan=None, canceled=False, harga_diharapkan=None):
         with self._cur() as c:
             c.execute("SELECT * FROM layanan_salon WHERE id_layanan=%s FOR SHARE", (id_layanan,))
             service = c.fetchone()
             if not service:
                 raise NotFound("Layanan tidak ditemukan")
+            if not unhandled and harga_diharapkan is not None and service["harga_dasar"] != harga_diharapkan:
+                raise Conflict("Harga layanan berubah. Klik Ubah data, lalu Cari staf kembali untuk melihat harga terbaru.")
             if not unhandled:
                 # Lock eligible staff before deciding, so two confirmations cannot take the same person.
                 c.execute("""SELECT k.id_karyawan FROM karyawan k JOIN karyawan_skills ks USING (id_karyawan)
@@ -371,6 +379,27 @@ class PostgresRepository(SalonRepository):
 
     def get_layanan(self, id_layanan):
         return self._one("SELECT * FROM layanan_salon WHERE id_layanan=%s", (id_layanan,))
+
+    def list_skills(self):
+        return self._all("""SELECT s.*, (SELECT COUNT(*) FROM karyawan_skills ks JOIN karyawan k USING (id_karyawan)
+            WHERE ks.id_skill=s.id_skill AND k.role IN ('Stylist','Therapist')) AS jumlah_karyawan
+            FROM skills s ORDER BY s.nama_skill,s.id_skill""")
+
+    def create_layanan(self, nama_layanan, kategori, id_skill_dibutuhkan, harga_dasar, estimasi_durasi_menit):
+        with self._cur() as cur:
+            cur.execute("SELECT 1 FROM skills WHERE id_skill=%s FOR SHARE",(id_skill_dibutuhkan,))
+            if not cur.fetchone():
+                raise Invalid("Keahlian tidak ditemukan. Muat ulang daftar keahlian.")
+            cur.execute("""INSERT INTO layanan_salon(nama_layanan,kategori,id_skill_dibutuhkan,harga_dasar,estimasi_durasi_menit)
+                VALUES (%s,%s,%s,%s,%s) RETURNING *""",
+                (nama_layanan,kategori,id_skill_dibutuhkan,harga_dasar,estimasi_durasi_menit))
+            return cur.fetchone()
+
+    def update_harga(self, id_layanan, harga_dasar):
+        row = self._one("UPDATE layanan_salon SET harga_dasar=%s WHERE id_layanan=%s RETURNING *",(harga_dasar,id_layanan))
+        if not row:
+            raise NotFound("Layanan tidak ditemukan. Muat ulang daftar layanan.")
+        return row
 
     def list_karyawan(self):
         return self._all("""SELECT k.*, COALESCE((SELECT string_agg(s.nama_skill, ', ' ORDER BY s.nama_skill)

@@ -23,6 +23,18 @@ class LeaveIn(BaseModel):
     tanggal: date
 
 
+class ServicePriceIn(BaseModel):
+    model_config = {"extra":"forbid"}
+    harga_dasar: Decimal = Field(gt=0,max_digits=12,decimal_places=2)
+
+
+class ServiceIn(ServicePriceIn):
+    nama_layanan: str = Field(min_length=1,max_length=100)
+    kategori: str = Field(min_length=1,max_length=50)
+    id_skill_dibutuhkan: int = Field(gt=0)
+    estimasi_durasi_menit: int = Field(gt=0,le=1440,strict=True)
+
+
 class LoginIn(BaseModel):
     model_config = {"extra": "forbid"}
     username: str = Field(min_length=3, max_length=50)
@@ -56,6 +68,7 @@ class LiveAcceptIn(LiveIn):
     unhandled: bool = False
     canceled: bool = False
     alasan: Optional[str] = Field(default=None,max_length=1000)
+    harga_diharapkan: Optional[Decimal] = Field(default=None,gt=0,max_digits=12,decimal_places=2)
 
 class ReasonIn(BaseModel):
     model_config = {"extra":"forbid"}
@@ -260,7 +273,7 @@ def create_app(service: Optional[SalonService] = None, *, manager_key=None, empl
 
     @app.post("/live", status_code=201, dependencies=[Depends(live_only)])
     def live_register(b: LiveAcceptIn, s=Depends(svc)):
-        return s.live_register(b.nama_lengkap,b.no_hp,b.id_layanan,b.id_karyawan,b.unhandled,email=b.email,alasan=b.alasan,canceled=b.canceled)
+        return s.live_register(b.nama_lengkap,b.no_hp,b.id_layanan,b.id_karyawan,b.unhandled,email=b.email,alasan=b.alasan,canceled=b.canceled,harga_diharapkan=b.harga_diharapkan)
 
     @app.get("/catalog", dependencies=[Depends(live_only)])
     def catalog(s=Depends(svc)):
@@ -312,6 +325,18 @@ def create_app(service: Optional[SalonService] = None, *, manager_key=None, empl
 
     @app.get("/layanan")
     def layanan(s=Depends(svc)): return s.repo.list_layanan()
+
+    @app.get("/skills", dependencies=[Depends(account_owner)])
+    def skills(s=Depends(svc)):
+        return s.repo.list_skills()
+
+    @app.post("/layanan",status_code=201,dependencies=[Depends(account_owner)])
+    def create_service(b: ServiceIn, s=Depends(svc)):
+        return s.create_layanan(**b.model_dump())
+
+    @app.patch("/layanan/{id_layanan}/harga",dependencies=[Depends(account_owner)])
+    def update_service_price(id_layanan: int, b: ServicePriceIn, s=Depends(svc)):
+        return s.repo.update_harga(id_layanan,b.harga_dasar)
 
     @app.get("/karyawan", dependencies=[Depends(manager_only)])
     def karyawan(s=Depends(svc)): return s.repo.list_karyawan()

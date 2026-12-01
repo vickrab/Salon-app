@@ -86,12 +86,14 @@ class MemoryRepository(SalonRepository):
     def list_customers(self):
         return list(self.customers.values())
 
-    def live_register(self, nama, no_hp, id_layanan, id_karyawan=None, unhandled=False, email=None, alasan=None, canceled=False):
+    def live_register(self, nama, no_hp, id_layanan, id_karyawan=None, unhandled=False, email=None, alasan=None, canceled=False, harga_diharapkan=None):
         from .assignment import Candidate, rank_candidates
         with self._live_lock:
             service = self.get_layanan(id_layanan)
             if not service:
                 raise NotFound("Layanan tidak ditemukan")
+            if not unhandled and harga_diharapkan is not None and service["harga_dasar"] != harga_diharapkan:
+                raise Conflict("Harga layanan berubah. Klik Ubah data, lalu Cari staf kembali untuk melihat harga terbaru.")
             if not unhandled:
                 candidates = rank_candidates([Candidate(**c) for c in self.get_candidates(id_layanan)])
                 if not candidates or candidates[0].id_karyawan != id_karyawan:
@@ -191,6 +193,29 @@ class MemoryRepository(SalonRepository):
     # --- interface ---
     def list_layanan(self): return list(self.layanan.values())
     def get_layanan(self, i): return self.layanan.get(i)
+    def list_skills(self):
+        with self._live_lock:
+            ids = {skill for skills in self.skills.values() for skill in skills}
+            ids.update(r["id_skill_dibutuhkan"] for r in self.layanan.values())
+            return [dict(id_skill=i,nama_skill=f"Skill {i}",jumlah_karyawan=sum(
+                i in skills and self.karyawan[staff]["role"] in ("Stylist","Therapist") for staff,skills in self.skills.items())) for i in sorted(ids)]
+
+    def create_layanan(self, nama_layanan, kategori, id_skill_dibutuhkan, harga_dasar, estimasi_durasi_menit):
+        with self._live_lock:
+            if not any(s["id_skill"] == id_skill_dibutuhkan for s in self.list_skills()):
+                raise Invalid("Keahlian tidak ditemukan. Muat ulang daftar keahlian.")
+            i = max(self.layanan,default=0)+1
+            self.layanan[i] = dict(id_layanan=i,nama_layanan=nama_layanan,kategori=kategori,
+                id_skill_dibutuhkan=id_skill_dibutuhkan,harga_dasar=harga_dasar,estimasi_durasi_menit=estimasi_durasi_menit)
+            return dict(self.layanan[i])
+
+    def update_harga(self, id_layanan, harga_dasar):
+        with self._live_lock:
+            row = self.get_layanan(id_layanan)
+            if not row:
+                raise NotFound("Layanan tidak ditemukan. Muat ulang daftar layanan.")
+            row["harga_dasar"] = harga_dasar
+            return dict(row)
     def list_karyawan(self):
         return [dict(k, kontak=k.get("kontak", ""), skills=", ".join(
             f"Skill {s} ({level})" for s, level in self.skills[k["id_karyawan"]].items()))

@@ -651,3 +651,39 @@ Data demo hilang saat backend berhenti. Gunakan hanya untuk pengujian localhost.
   berhasil dihentikan; PostgreSQL salon utama tidak dihentikan.
 - Semua kebutuhan implementasi dan dokumentasi selesai; commit/push uat menjadi
   langkah berikutnya. Perlu restart backend dan GUI untuk memuat kode baru.
+
+## Owner menambah layanan dan mengatur harga (1 Desember 2026)
+- Branch awal main/uat sama-sama a8c5c30, working tree bersih. Fitur dikerjakan di uat.
+- Pemeriksaan ulang PostgreSQL lokal: hanya db_salon_pos.public.layanan_salon,
+  berisi Full Hair Coloring 350000. Hair Cutting, Hair Coloring, dan Creambath & Spa
+  adalah baris pada skills, bukan tiga layanan berharga; penjelasan ditambahkan ke README.
+- Management mendapat tab Layanan: daftar master dari /catalog yang sama dengan Live,
+  form Tambah layanan (nama, kategori, harga, durasi, skill), dan Simpan harga layanan terpilih.
+- API POST /layanan, PATCH /layanan/{id}/harga, GET /skills khusus sesi owner.
+  Repository PostgreSQL memakai INSERT/UPDATE tabel yang sudah ada; tidak perlu migrasi.
+  MemoryRepository mempertahankan perilaku sama untuk demo. Harga tervalidasi Decimal.
+- Skill boleh belum memiliki staf: layanan tetap terlihat, rekomendasi kosong, launcher
+  memberi peringatan tanpa memblokir startup. Ketersediaan staf tetap diperiksa saat assign.
+- Perubahan harga hanya pada master; harga, total, dan komisi transaksi lama tidak diubah.
+  Live mengirim harga yang ditampilkan; repository memeriksa ulang dalam lock transaksi.
+  Jika harga berubah setelah Cari staf, owner diminta Ubah data dan Cari staf kembali.
+- Tes awal test_service_catalog + test_start_server: 17 passed, termasuk PostgreSQL hasil
+  restore, persistensi koneksi baru, GUI tambah/harga/registrasi, nominal historis, harga
+  kedaluwarsa, validasi input, dan akses owner. Tes tanpa staf dan regresi lanjutan berjalan.
+- 3 screenshot baru: owner-services, owner-add-service, owner-services-compact.
+  Capture memakai data buatan; form serta ukuran minimum sudah diinspeksi.
+  README diperbarui; galeri dan pemeriksa visual kini mencakup 22 gambar.
+- Tidak memasukkan layanan contoh ke DB kerja, tidak mengganti harga yang sudah ada.
+  Belum commit/push pada checkpoint ini. Setelah verifikasi: push uat, merge main, push main.
+- Verifikasi akhir: regresi relevan 31 passed (service catalog, startup, Live GUI/API,
+  monthly income dan GUI responsiveness). Setelah penyederhanaan validasi skill,
+  5 tes API memory/PostgreSQL lulus, termasuk skill tidak ditemukan dan tanpa staf.
+  Launcher juga mengizinkan master layanan kosong agar owner dapat membuat layanan
+  pertama melalui GUI; seluruh 13 tes launcher lulus. Tidak mengulang seluruh suite.
+- Capture GUI sukses tanpa callback error. Galeri Playwright CLI: 22 gambar termuat
+  dan tidak meluber pada 1440/1000/390 px. Semua 21 tautan README serta dimensi PNG lulus.
+- compileall dan git diff --check lulus. Warning deprecation Starlette/httpx tetap
+  berasal dari TestClient yang ada. Browser, server galeri dan cluster PostgreSQL
+  pengujian telah ditutup; database salon utama tetap berjalan.
+- Fitur siap dipublikasikan ke uat dan main. Pengguna cukup restart server serta GUI;
+  tidak ada migrasi baru, restore, atau pemasangan dependency tambahan.

@@ -17,6 +17,12 @@ class SalonService:
     def __init__(self, repo: SalonRepository):
         self.repo = repo
 
+    def create_layanan(self, nama_layanan, kategori, id_skill_dibutuhkan, harga_dasar, estimasi_durasi_menit):
+        nama_layanan,kategori = nama_layanan.strip(),kategori.strip()
+        if not nama_layanan or not kategori:
+            raise Invalid("Nama layanan dan kategori wajib diisi")
+        return self.repo.create_layanan(nama_layanan,kategori,id_skill_dibutuhkan,harga_dasar,estimasi_durasi_menit)
+
     def live_input(self, nama, no_hp, id_layanan, email=None):
         # A missing number is NULL, never a shared placeholder customer.
         if no_hp and no_hp.strip():
@@ -37,13 +43,13 @@ class SalonService:
         result = self.rekomendasi(id_layanan, limit=1)
         return {"layanan": self.repo.get_layanan(id_layanan), "karyawan": result["rekomendasi"]}
 
-    def live_register(self, nama, no_hp, id_layanan, id_karyawan=None, unhandled=False, email=None, alasan=None, canceled=False):
+    def live_register(self, nama, no_hp, id_layanan, id_karyawan=None, unhandled=False, email=None, alasan=None, canceled=False, harga_diharapkan=None):
         nama, no_hp, email = self.live_input(nama,no_hp,id_layanan,email)
         if unhandled or canceled:
             alasan = self.history_reason(alasan)
         if not (unhandled or canceled) and id_karyawan is None:
             raise Invalid("Confirm rekomendasi karyawan terlebih dahulu")
-        return self.repo.live_register(nama,no_hp,id_layanan,id_karyawan,unhandled or canceled,email=email,alasan=alasan,canceled=canceled)
+        return self.repo.live_register(nama,no_hp,id_layanan,id_karyawan,unhandled or canceled,email=email,alasan=alasan,canceled=canceled,harga_diharapkan=harga_diharapkan)
 
     @staticmethod
     def history_reason(value):

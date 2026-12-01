@@ -46,6 +46,7 @@ class LivePage(ApiPage):
         super().__init__(parent, api)
         self.services = []
         self.preview = None
+        self.preview_price = None
         self.confirmed_input = None
         self.ongoing_rows = []
         self.payment_dialog = None
@@ -135,6 +136,11 @@ class LivePage(ApiPage):
                 "id_layanan":self.services[self.service.current()]["id_layanan"]}
         def preview(result):
             self.preview = result["karyawan"]
+            self.preview_price = result["layanan"]["harga_dasar"]
+            index = self.service.current()
+            self.services[index] = dict(self.services[index],harga_dasar=self.preview_price)
+            self.service.configure(values=[f"{r['nama_layanan']} — {rupiah(r['harga_dasar'])}" for r in self.services])
+            self.service.current(index)
             self.confirmed_input = body
             for entry in (self.name,self.phone,self.email,self.service):
                 entry.state(["disabled"])
@@ -158,7 +164,8 @@ class LivePage(ApiPage):
         if self.busy or self.confirmed_input is None or (not unhandled and not self.preview):
             return
         body = dict(self.confirmed_input,unhandled=unhandled,
-                    id_karyawan=self.preview["id_karyawan"] if self.preview else None,alasan=alasan,canceled=canceled)
+                    id_karyawan=self.preview["id_karyawan"] if self.preview else None,alasan=alasan,canceled=canceled,
+                    harga_diharapkan=self.preview_price)
         def accepted(row):
             self.reset()
             self.name.delete(0,"end")
@@ -472,6 +479,141 @@ class HistoryPage(ApiPage):
         page.refresh()
 
 
+class AddServiceDialog(tk.Toplevel):
+    def __init__(self,parent):
+        super().__init__(parent)
+        self.parent = parent
+        self.title("Tambah layanan salon")
+        self.geometry("640x590")
+        self.minsize(560,550)
+        self.transient(parent.winfo_toplevel())
+        self.page = ApiPage(self,parent.api)
+        self.page.pack(fill="both",expand=True)
+        ttk.Label(self.page,text="Tambah layanan",style="CardTitle.TLabel").pack(anchor="w")
+        ttk.Label(self.page,text="Isi layanan yang dijual salon dan pilih keahlian staf yang dibutuhkan.",
+                  wraplength=560,style="Muted.TLabel").pack(anchor="w",pady=(6,14))
+        form = ttk.Frame(self.page)
+        form.pack(fill="x")
+        form.columnconfigure((0,1),weight=1,uniform="service")
+        self.fields = {}
+        for index,(key,label,initial) in enumerate((("nama_layanan","Nama layanan",""),("kategori","Kategori",""),
+                ("harga_dasar","Harga (contoh 150000)",""),("estimasi_durasi_menit","Durasi (menit)","30"))):
+            row,col = divmod(index,2)
+            ttk.Label(form,text=label).grid(row=row*2,column=col,sticky="w",padx=6,pady=(8,4))
+            entry = ttk.Entry(form)
+            entry.insert(0,initial)
+            entry.grid(row=row*2+1,column=col,sticky="ew",padx=6)
+            self.fields[key] = entry
+        ttk.Label(self.page,text="Keahlian yang dibutuhkan").pack(anchor="w",pady=(16,4))
+        self.skill = ttk.Combobox(self.page,state="readonly")
+        self.skill.pack(fill="x")
+        ttk.Label(self.page,text="Harga ditulis tanpa Rp atau pemisah ribuan. Keahlian tanpa staf tetap bisa disimpan, "
+            "tetapi layanannya belum bisa ditugaskan.",wraplength=550,style="Muted.TLabel").pack(anchor="w",pady=12)
+        self.submit_button = ttk.Button(self.page,text="Simpan layanan",style="Primary.TButton",command=self.submit,state="disabled")
+        self.submit_button.pack(anchor="e",pady=8)
+        self.skills = []
+        def loaded(rows):
+            self.skills = rows
+            self.skill.configure(values=[f"{s['nama_skill']} / {s['jumlah_karyawan']} staf" for s in rows])
+            if rows:
+                self.skill.current(0)
+                self.submit_button.state(["!disabled"])
+            else:
+                self.page.message.configure(text="Belum ada keahlian di database. Siapkan master keahlian terlebih dahulu.")
+        self.page.request("GET","/skills",loaded)
+        self.fields["nama_layanan"].focus_set()
+
+    def submit(self):
+        if self.page.busy or self.skill.current() < 0:
+            return
+        body = {key:entry.get().strip() for key,entry in self.fields.items()}
+        if not body["nama_layanan"] or not body["kategori"]:
+            self.page.message.configure(text="Nama layanan dan kategori wajib diisi.",style="Error.TLabel")
+            return
+        try:
+            body["estimasi_durasi_menit"] = int(body["estimasi_durasi_menit"])
+        except ValueError:
+            self.page.message.configure(text="Durasi harus berupa jumlah menit, contoh 30.",style="Error.TLabel")
+            return
+        body["id_skill_dibutuhkan"] = self.skills[self.skill.current()]["id_skill"]
+        def saved(row):
+            self.destroy()
+            self.parent.refresh(saved_id=row["id_layanan"],notice=f"Layanan {row['nama_layanan']} tersimpan di sumber data aktif.")
+        self.page.request("POST","/layanan",saved,json=body)
+
+
+class ServicesPage(ApiPage):
+    def __init__(self,parent,api):
+        super().__init__(parent,api)
+        self.configure(padding=12)
+        self.rows = {}
+        self.dialog = None
+        heading = ttk.Frame(self)
+        heading.pack(fill="x")
+        ttk.Label(heading,text="Layanan salon",style="CardTitle.TLabel").pack(side="left")
+        ttk.Button(heading,text="Tambah layanan",style="Primary.TButton",command=self.add).pack(side="right")
+        ttk.Button(heading,text="Muat ulang",command=self.refresh).pack(side="right",padx=8)
+        self.source = ttk.Label(self,text="Memuat layanan dari server...",style="Muted.TLabel",wraplength=650)
+        self.source.pack(anchor="w",pady=(8,12))
+        price_bar = ttk.Frame(self)
+        price_bar.pack(side="bottom",fill="x",pady=(12,0))
+        self.selected = ttk.Label(price_bar,text="Pilih layanan untuk mengubah harga.",wraplength=600)
+        self.selected.pack(anchor="w",pady=(0,6))
+        ttk.Label(price_bar,text="Harga baru").pack(side="left")
+        self.price = ttk.Entry(price_bar,width=18)
+        self.price.pack(side="left",padx=10)
+        self.save_button = ttk.Button(price_bar,text="Simpan harga",style="Primary.TButton",command=self.save_price,state="disabled")
+        self.save_button.pack(side="left")
+        self.table = DataTable(self,(("id","ID",55),("name","Layanan",210),("category","Kategori",100),
+            ("price","Harga",135),("skill","Keahlian",160),("duration","Menit",65)),"Belum ada layanan. Klik Tambah layanan untuk memulai.")
+        self.table.pack(fill="both",expand=True)
+        self.table.tree.bind("<<TreeviewSelect>>",lambda e:self.select())
+
+    def refresh(self,*,saved_id=None,notice=None):
+        def loaded(data):
+            self.rows = {str(r["id_layanan"]):r for r in data["layanan"]}
+            source = data["source"]
+            self.source.configure(text=f"Sumber: {source['database']} | {source['mode']} | {len(self.rows)} layanan. "
+                "Daftar ini sama dengan pilihan layanan di Registrasi.")
+            self.table.set_rows((r["id_layanan"],r["nama_layanan"],r["kategori"],rupiah(r["harga_dasar"]),
+                r.get("nama_skill") or f"Skill {r['id_skill_dibutuhkan']}",r["estimasi_durasi_menit"]) for r in self.rows.values())
+            if saved_id is not None:
+                item = next((i for i in self.table.tree.get_children() if self.table.tree.item(i,"values")[0] == str(saved_id)),None)
+                if item:
+                    self.table.tree.selection_set(item)
+                    self.table.tree.see(item)
+            self.select()
+            if notice:
+                self.message.configure(text=notice)
+        self.request("GET","/catalog",loaded)
+
+    def select(self):
+        selected = self.table.tree.selection()
+        self.price.delete(0,"end")
+        self.save_button.state(["!disabled" if selected else "disabled"])
+        if not selected:
+            self.selected.configure(text="Pilih layanan untuk mengubah harga.")
+            return
+        row = self.rows[self.table.tree.item(selected[0],"values")[0]]
+        self.selected.configure(text=f"Ubah harga: {row['nama_layanan']} (ID {row['id_layanan']})")
+        self.price.insert(0,str(row["harga_dasar"]))
+
+    def add(self):
+        if self.dialog and self.dialog.winfo_exists():
+            self.dialog.lift()
+            return
+        self.dialog = AddServiceDialog(self)
+
+    def save_price(self):
+        selected = self.table.tree.selection()
+        if not selected or self.busy:
+            return
+        row = self.rows[self.table.tree.item(selected[0],"values")[0]]
+        def saved(changed):
+            self.refresh(saved_id=changed["id_layanan"],notice="Harga tersimpan. Kunjungan baru memakai harga terbaru; riwayat lama tetap.")
+        self.request("PATCH",f"/layanan/{row['id_layanan']}/harga",saved,json={"harga_dasar":self.price.get().strip()})
+
+
 class ManagementPage(ApiPage):
     def __init__(self,parent,api):
         super().__init__(parent,api)
@@ -481,12 +623,14 @@ class ManagementPage(ApiPage):
         self.tabs.pack(fill="both",expand=True)
         self.customers = HistoryPage(self.tabs,api,"customers")
         self.employees = HistoryPage(self.tabs,api,"employees")
+        self.services = ServicesPage(self.tabs,api)
         self.tabs.add(self.customers,text="Customer")
         self.tabs.add(self.employees,text="Karyawan")
+        self.tabs.add(self.services,text="Layanan")
         self.tabs.bind("<<NotebookTabChanged>>",lambda e:self.refresh())
 
     def refresh(self):
-        (self.customers if self.tabs.index(self.tabs.select()) == 0 else self.employees).refresh()
+        (self.customers,self.employees,self.services)[self.tabs.index(self.tabs.select())].refresh()
 
 
 class Chart(ttk.Frame):

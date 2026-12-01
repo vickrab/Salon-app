@@ -96,11 +96,11 @@ def prepare_database(connection, migrate=False):
                          AND k.role IN ('Stylist', 'Therapist'))""")
         uncovered = [row[0] for row in cur.fetchall()]
         if uncovered:
-            raise ValueError("Layanan belum memiliki karyawan dengan skill sesuai: " +
-                             ", ".join(uncovered))
+            print("Perhatian: layanan belum memiliki karyawan dengan skill sesuai: " +
+                  ", ".join(uncovered) + ". Layanan tetap tampil, tetapi belum bisa ditugaskan.")
         cur.execute("SELECT count(*) FROM layanan_salon")
         if not cur.fetchone()[0]:
-            raise ValueError("Master layanan masih kosong.")
+            print("Belum ada layanan. Owner dapat menambahkan layanan melalui Management > Layanan.")
         cur.execute("""SELECT id_karyawan, nama FROM karyawan
                        WHERE role IN ('Stylist', 'Therapist') ORDER BY id_karyawan""")
         return cur.fetchall()

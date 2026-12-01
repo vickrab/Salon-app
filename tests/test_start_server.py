@@ -69,6 +69,22 @@ def test_readiness_is_read_only_by_default():
     connection.commit.assert_not_called()
 
 
+def test_uncovered_service_warns_without_hiding_it_or_blocking_server(capsys):
+    connection,cur = ready_connection()
+    results = list(cur.fetchall.side_effect)
+    results[3] = [("Layanan baru",)]
+    cur.fetchall.side_effect = results
+    assert start_server.prepare_database(connection) == [(1,"Sari")]
+    assert "Layanan baru" in capsys.readouterr().out
+
+
+def test_owner_can_start_server_and_add_first_service(capsys):
+    connection,cur = ready_connection()
+    cur.fetchone.side_effect = [("public",),(True,),(True,),(0,)]
+    assert start_server.prepare_database(connection) == [(1,"Sari")]
+    assert "Management > Layanan" in capsys.readouterr().out
+
+
 def test_missing_tables_cannot_be_migrated():
     connection, cur = ready_connection()
     cur.fetchall.side_effect = [[]]

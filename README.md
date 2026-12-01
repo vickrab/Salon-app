@@ -148,6 +148,26 @@ Di bawah pilihan layanan, keterangan **Sumber** memperlihatkan nama database, mo
 
 Pada pemeriksaan `db_salon_pos` tanggal 1 Desember 2026, master berisi **Full Hair Coloring Rp350.000**. Jika yang muncul Potong rambut dan Creambath dengan harga demo, periksa apakah server masih memakai mode demo. Jika layanan berada di database lain, arahkan koneksi server ke database tersebut.
 
+Database juga memiliki keahlian Hair Cutting, Hair Coloring, serta Creambath & Spa. **Keahlian staf berbeda dari layanan yang dijual**: keahlian belum memiliki harga layanan dan tidak otomatis masuk pilihan Registrasi. Gunakan menu berikut untuk membuat layanannya.
+
+### Tambah layanan dan atur harga (owner)
+
+1. Buka **Management → Layanan**. Semua layanan dari sumber database aktif tampil di sini.
+2. Klik **Tambah layanan**, lalu isi nama, kategori, harga, dan estimasi durasi dalam menit.
+3. Pilih **Keahlian yang dibutuhkan**. Jumlah staf yang memiliki keahlian itu ditampilkan pada pilihan.
+4. Klik **Simpan layanan**. Layanan langsung tersimpan ke database dan muncul pada daftar.
+5. Kembali ke **Live → Registrasi** atau klik **Muat layanan** untuk memilih layanan baru.
+
+![Form tambah layanan owner](docs/screenshots/owner-add-service.png)
+
+Untuk mengganti harga, pilih baris layanan, isi **Harga baru**, lalu klik **Simpan harga**. Gunakan angka seperti `150000` atau `150000.50`, tanpa `Rp` dan pemisah ribuan.
+
+![Daftar layanan dan pengaturan harga](docs/screenshots/owner-services.png)
+
+Harga baru berlaku untuk kunjungan yang dibuat berikutnya. Harga dan total kunjungan yang sudah dicatat tetap mengikuti harga saat dibuat. Jika harga berubah ketika Registrasi sedang menunggu konfirmasi, aplikasi meminta **Ubah data → Cari staf** kembali sebelum memulai layanan.
+
+Layanan dengan keahlian yang belum dimiliki staf tetap tersimpan dan terlihat pada daftar. Pelayanan baru bisa dimulai setelah ada staf dengan keahlian yang sesuai. Pada mode demo, perubahan tersimpan sementara sampai server demo dihentikan; pada mode PostgreSQL, perubahan tetap ada setelah aplikasi dibuka kembali.
+
 ### Customer yang datang kembali
 
 Gunakan nama, nomor telepon, dan email yang sama agar kunjungan menggunakan ID customer yang sama. Spasi tepi dan huruf besar/kecil pada nama/email dinormalisasi; nomor seperti `0812...` dan `+62812...` disamakan.
@@ -268,7 +288,7 @@ Owner membuat akun untuk staf yang sudah terdaftar di database:
 
 Nama tidak perlu dipilih ulang. Akun terhubung ke staf yang tadi diklik dan tersimpan di database. Jika staf sudah punya akun, form menunjukkan username aktif dan mencegah akun kedua.
 
-Profil Manager memperoleh menu Live; Stylist/Therapist memperoleh menu karyawan. Pembuatan profil staf baru, pengaturan skill, master layanan, dan persentase komisi belum tersedia melalui GUI; data master disiapkan di database.
+Profil Manager memperoleh menu Live; Stylist/Therapist memperoleh menu karyawan. Owner mengelola layanan dan harga melalui tab **Layanan**. Pembuatan profil staf baru, pengaturan keahlian staf, dan persentase komisi belum tersedia melalui GUI; data tersebut disiapkan di database.
 
 ## 11. Gunakan akun karyawan
 
@@ -343,7 +363,7 @@ Pemeriksaan koneksi dan kesiapan database tanpa membuka server:
 
 ## Fitur yang belum tersedia
 
-Fokus aplikasi saat ini adalah pelayanan onsite. Endpoint booking/status/rating lama masih ada untuk pengembangan, tetapi aplikasi customer web/mobile, konsultasi/chat, slot booking, dan jam buka belum tersedia sebagai alur GUI pengguna. Reset password, transfer komisi, pengembalian pembayaran otomatis, dan pengaturan master salon melalui GUI juga belum tersedia.
+Fokus aplikasi saat ini adalah pelayanan onsite. Endpoint booking/status/rating lama masih ada untuk pengembangan, tetapi aplikasi customer web/mobile, konsultasi/chat, slot booking, dan jam buka belum tersedia sebagai alur GUI pengguna. Reset password, transfer komisi, pengembalian pembayaran otomatis, serta pengaturan profil/keahlian staf melalui GUI juga belum tersedia. Pengelolaan layanan saat ini mencakup penambahan layanan dan perubahan harga.
 
 ## Catatan pengembang
 
