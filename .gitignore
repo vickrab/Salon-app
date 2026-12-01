@@ -1,6 +1,7 @@
 .venv/
 __pycache__/
 .pytest_cache/
+pytest-cache-files-*/
 *.pyc
 .env
 .env.*
@@ -10,3 +11,7 @@ __pycache__/
 # Dokumen Word lokal (termasuk file sementara Word)
 *.[dD][oO][cC][xX]
 ~$*
+
+# Local browser-test sessions and traces
+.playwright/
+.playwright-cli/

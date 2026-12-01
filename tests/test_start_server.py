@@ -1,4 +1,3 @@
-import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -21,15 +20,21 @@ def test_database_errors_are_actionable_without_exposing_secrets(detail, expecte
     assert 'secret-value' not in message
 
 
-def test_keys_require_all_staff_and_unique_secrets(monkeypatch):
-    monkeypatch.setenv("MANAGER_API_KEY", "owner-secret")
-    monkeypatch.setenv("EMPLOYEE_API_KEYS", '{"1":"staff-secret"}')
-    start_server.configure_keys([(1, "Sari")])
-    assert json.loads(start_server.os.environ["EMPLOYEE_API_KEYS"]) == {"1": "staff-secret"}
-    for keys in ({}, {"2": "staff-secret"}, {"1": "owner-secret"}, {"1": " "}):
-        monkeypatch.setenv("EMPLOYEE_API_KEYS", json.dumps(keys))
-        with pytest.raises(ValueError):
-            start_server.configure_keys([(1, "Sari")])
+def test_launcher_never_prompts_for_owner_or_employee_accounts(monkeypatch):
+    import uvicorn
+    connection = MagicMock()
+    monkeypatch.setenv("DATABASE_URL", "test-dsn")
+    monkeypatch.setattr("sys.argv", ["start_server.py"])
+    monkeypatch.setattr(start_server, "database_dsn", lambda: "test-dsn")
+    monkeypatch.setattr(start_server.psycopg2, "connect", lambda *a, **kw: connection)
+    monkeypatch.setattr(start_server, "prepare_database", lambda *a: [(2, "Siska")])
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("No CLI account setup"))
+    monkeypatch.setattr(start_server, "getpass", lambda _: pytest.fail("No CLI account password"))
+    run = MagicMock()
+    monkeypatch.setattr(uvicorn, "run", run)
+    assert start_server.main() == 0
+    run.assert_called_once_with("salon_pos.api:app", host="127.0.0.1", port=8000)
+    connection.close.assert_called_once()
 
 
 def test_dsn_quotes_password_without_saving_it(monkeypatch):
@@ -45,11 +50,12 @@ def test_dsn_quotes_password_without_saving_it(monkeypatch):
 def ready_connection():
     connection = MagicMock()
     cur = connection.cursor.return_value.__enter__.return_value
-    cur.fetchone.side_effect = [("public",), (True,), (1,)]
+    cur.fetchone.side_effect = [("public",), (True,), (True,), (1,)]
     cur.fetchall.side_effect = [
         [(name,) for name in start_server.BASE_TABLES],
-        [("reservasi_antrean", "id_layanan"), ("reservasi_antrean", "token_hash"),
-         ("transaksi_header", "waktu_bayar")],
+        [("detail_penugasan", "feedback"), ("reservasi_antrean", "unhandled"),
+         ("transaksi_header", "checkout_selesai"), ("transaksi_header", "live"), ("reservasi_antrean", "id_layanan"), ("reservasi_antrean", "token_hash"),
+         ("transaksi_header", "waktu_bayar"), ("app_users", "password_hash"), ("app_sessions", "expires_at"), ("karyawan_libur", "tanggal"), ("karyawan_libur", "diajukan_pada"), ("history_edits", "sebelum"), ("reservasi_antrean", "alasan_tidak_terlayani"), ("detail_penugasan", "edit_version")],
         [("trg_after_insert_penugasan",), ("trg_before_update_penugasan",)],
         [], [(1, "Sari")],
     ]
@@ -78,4 +84,4 @@ def test_migration_is_explicit_and_ordered():
                if not call.args[0].lstrip().startswith("SELECT")]
     assert scripts == [(start_server.Path(start_server.__file__).parent / "sql" / name)
                        .read_text(encoding="utf-8") for name in start_server.PATCHES]
-    assert connection.commit.call_count == 4
+    assert connection.commit.call_count == len(start_server.PATCHES)

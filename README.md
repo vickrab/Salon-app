@@ -1,187 +1,403 @@
-# Salon POS dan manajemen karyawan
+# Salon POS
 
-Aplikasi Python dengan tiga tampilan desktop Tkinter dan satu backend FastAPI.
-Alur yang terhubung: customer booking/onsite -> antrean owner -> penugasan ->
-pekerjaan karyawan -> pembayaran -> laporan dan komisi. Owner menjalankan peran
-Manager pada database. Chat/konsultasi belum diimplementasikan.
+Salon POS membantu owner mencatat customer yang datang, membagikan pekerjaan kepada karyawan, mencatat pembayaran, dan memeriksa pemasukan salon. Karyawan memakai aplikasi yang sama untuk melihat pekerjaan, komisi, feedback, dan mengajukan libur.
 
-## Coba demo di Windows
+Customer tidak perlu membuat akun. Owner cukup mengisi identitas dan layanan saat customer datang, lalu mencatat pembayaran serta feedback ketika pelayanan selesai.
 
-Jalankan dari folder proyek. Lingkungan `.venv` lokal sudah disiapkan pada laptop
-ini. Untuk instalasi baru:
+![Halaman registrasi customer](docs/screenshots/owner-live.png)
+
+Panduan ini mengikuti urutan pemakaian dari persiapan sampai selesai. Screenshot berasal dari GUI Python dengan **data contoh**; nama, harga, dan jumlah pada gambar bisa berbeda dari database yang kamu pakai.
+
+## 1. Siapkan aplikasi
+
+Gunakan Windows dengan Python yang menyertakan Tkinter. Proyek ini dikembangkan menggunakan Python 3.13. PostgreSQL diperlukan untuk menyimpan data permanen, tetapi kamu bisa belajar memakai mode demo tanpa database.
+
+Jika belum memiliki folder proyek, unduh ZIP dari branch `uat` pada repository ini, lalu ekstrak. Pasang Python terlebih dahulu jika perintah `python --version` belum dikenali. Pada pemasangan Python, sertakan Tcl/Tk dan aktifkan pilihan menambahkan Python ke PATH. Setelah itu buka ulang terminal.
+
+Buka terminal di folder `Salon-app`. Semua perintah utama di panduan ini menggunakan **Git Bash**. Untuk pemasangan pertama:
+
+```bash
+python -m venv .venv
+./.venv/Scripts/python.exe -m pip install -r requirements.txt
+```
+
+Kalau `.venv` sudah ada, cukup jalankan perintah instalasi requirements. Tidak perlu mengaktifkan `.venv` karena perintah langsung menunjuk Python yang benar.
+
+Jika memakai **PowerShell**, bentuk perintahnya:
 
 ```powershell
-python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Terminal backend (biarkan berjalan):
+Gunakan `/` pada Git Bash dan `\` pada PowerShell. Node.js serta Playwright tidak diperlukan untuk menjalankan aplikasi salon.
 
-```powershell
-.\.venv\Scripts\python.exe -m uvicorn salon_pos.demo:create_demo_app --factory --host 127.0.0.1 --port 8000
+## 2. Pilih cara menjalankan
+
+Pilih **demo** untuk mencoba alur atau **database permanen** untuk memakai data salon. Jalankan salah satu saja karena keduanya memakai port `8000`.
+
+### Pilihan A: demo tanpa PostgreSQL
+
+Di terminal pertama, jalankan:
+
+```bash
+./.venv/Scripts/python.exe -m uvicorn salon_pos.demo:create_demo_app --factory --host 127.0.0.1 --port 8000
 ```
 
-Buka masing-masing GUI di terminal terpisah:
+Biarkan terminal ini terbuka. Buka terminal kedua di folder yang sama:
 
-```powershell
-# Customer, tanpa kunci owner
-.\.venv\Scripts\python.exe app.py --customer
-# Owner, masukkan owner-demo ketika diminta
-.\.venv\Scripts\python.exe app.py
-# Karyawan, masukkan sari-demo atau dewi-demo ketika diminta
-.\.venv\Scripts\python.exe app.py --employee
+```bash
+./.venv/Scripts/python.exe app.py
 ```
 
-Kunci demo hanya untuk server demo lokal. Data demo hilang ketika server berhenti.
-Backend standar tidak pernah beralih diam-diam ke penyimpanan demo.
+Masuk melalui GUI dengan akun berikut:
 
-## Alur mencoba seluruh tampilan
-
-1. Customer: pilih layanan dari menu, isi nama dan nomor HP. Pilih **Walk-in**
-   untuk kedatangan onsite saat ini, atau **Booking** untuk waktu mendatang.
-   Tanggal/jam menggunakan UTC+07:00. Klik **Kirim booking**.
-2. Customer diarahkan ke **Status kunjungan**. Simpan nomor dan kode akses rahasia;
-   keduanya bisa dimasukkan lagi setelah aplikasi ditutup. Jangan bagikan kode.
-3. Owner: pada **Antrean booking**, pilih baris berstatus Menunggu, lalu
-   **Proses booking**. Pilih manager, periksa harga disepakati, klik **Cari karyawan**,
-   lalu **Konfirmasi penugasan**. Pemilihan otomatis mengikuti skill, ketersediaan,
-   akumulasi nilai terkecil, giliran terlama, lalu ID karyawan.
-4. Karyawan: di **Pekerjaan & komisi**, pilih pekerjaan sendiri dan klik
-   **Selesaikan pekerjaan**. Owner juga dapat menyelesaikan pekerjaan atau
-   membatalkannya lewat **Pekerjaan aktif**.
-5. Customer: buka status dan pilih pekerjaan selesai untuk memberi rating 1-5.
-   Rating hanya dapat diisi sekali. Owner dapat memasukkan rating customer saat
-   menyelesaikan pekerjaan jika customer memberikannya langsung.
-6. Owner: pilih filter **Selesai, belum dibayar**, pilih pekerjaan, pilih metode,
-   lalu **Catat pembayaran** setelah uang benar-benar diterima. Pembayaran berlaku
-   untuk seluruh transaksi. Transaksi yang masih mempunyai pekerjaan Proses ditolak.
-7. Customer melihat antrean Selesai dan pembayaran Lunas. Karyawan melihat nilai
-   layanan, komisi tercatat, serta komisi dari transaksi lunas. Owner membuka
-   **Laporan**, memilih bulan/tahun, dan melihat penerimaan serta performa karyawan.
-
-Antrean, pekerjaan, data karyawan, dan status customer disegarkan setiap 5 detik
-saat halamannya dibuka. Tombol Muat ulang tersedia juga. Laporan diambil ulang saat
-halaman dibuka atau tombol Tampilkan ditekan. Permintaan jaringan tidak membekukan
-GUI. Jika koneksi putus saat mengubah data, periksa status sebelum mengulang aksi.
-
-Booking adalah permintaan kunjungan, bukan jaminan slot: jam buka dan kapasitas
-jadwal belum dimodelkan. Satu booking memilih satu layanan; API transaksi tetap
-mendukung beberapa layanan dalam transaksi yang sama sebelum lunas.
-Komisi tercatat bukan bukti transfer gaji kepada karyawan. Laporan keuangan
-menghitung penerimaan saat pembayaran dan sisa setelah komisi, belum biaya usaha lain.
-
-## PostgreSQL untuk penyimpanan permanen
-
-Untuk database salon yang sudah memiliki tabel dan master data, gunakan launcher:
-
-```powershell
-# Pemeriksaan saja, tidak mengubah database:
-.\.venv\Scripts\python.exe start_server.py --check
-# Terapkan patch lalu periksa (jalankan saat backend lain sudah dihentikan):
-.\.venv\Scripts\python.exe start_server.py --migrate --check
-# Jalankan backend untuk ketiga tampilan:
-.\.venv\Scripts\python.exe start_server.py
-```
-
-Tekan Enter untuk host `localhost`, port `5432`, database `db_salon_pos`, dan
-username `postgres`, atau isi nilai sebenarnya. Password diminta tanpa ditampilkan.
-Launcher memakai `DATABASE_URL` bila sudah tersedia. Kunci owner dan setiap
-Stylist/Therapist juga diminta tanpa ditampilkan bila belum dikonfigurasi melalui
-environment; gunakan kunci yang sama saat masuk GUI peran terkait. Kunci harus unik.
-Kredensial tidak ditulis ke file, jadi masukkan kembali saat server dimulai ulang.
-Launcher memeriksa schema `public`, patch, trigger, Manager, serta kecocokan skill
-karyawan untuk setiap layanan. Ia tidak membuat master data atau merestore backup.
-Patch selesai disimpan satu per satu; jika gagal, perbaiki penyebab dan ulangi
-`--migrate`. Opsi ini tidak dijalankan otomatis saat memulai server biasa.
-
-Backend standar memerlukan `DATABASE_URL`. Untuk database baru, buat database lalu
-jalankan DDL dan patch secara berurutan. Untuk database yang sudah ada, jalankan
-hanya patch yang belum diterapkan; jangan ulangi DDL atau restore backup ke data aktif.
-
-```powershell
-# Hanya untuk database baru yang masih kosong:
-psql -X -v ON_ERROR_STOP=1 -d db_salon_pos -f 'DDL - CREATE TABLE.sql'
-# Patch berurutan untuk schema yang telah ada:
-psql -X -v ON_ERROR_STOP=1 -d db_salon_pos -f sql/patch_trigger_rating.sql
-psql -X -v ON_ERROR_STOP=1 -d db_salon_pos -f sql/patch_v2_guard.sql
-psql -X -v ON_ERROR_STOP=1 -d db_salon_pos -f sql/patch_v3_booking.sql
-psql -X -v ON_ERROR_STOP=1 -d db_salon_pos -f sql/patch_v4_connected.sql
-```
-
-Patch v3 menambahkan pilihan layanan reservasi. Patch v4 menambahkan hash kode
-booking, waktu pembayaran, dan memastikan trigger penugasan/komisi terpasang.
-Keduanya menjaga data lama dan aman dijalankan ulang. Booking lama tanpa kode akses
-masih dapat dikelola owner; tidak mendapat akses customer secara otomatis.
-Pembayaran lama tanpa waktu_bayar memakai waktu_transaksi untuk laporan historis.
-
-Isi master skill, layanan, karyawan berperan Manager, Stylist/Therapist, dan relasi
-karyawan_skills. Gunakan ID karyawan sebenarnya pada konfigurasi akses berikut:
-
-```powershell
-$env:DATABASE_URL = 'postgresql://USER:PASSWORD@localhost/db_salon_pos'
-$env:MANAGER_API_KEY = 'GANTI_KUNCI_OWNER'
-$env:EMPLOYEE_API_KEYS = '{"1":"GANTI_KUNCI_SARI","2":"GANTI_KUNCI_DEWI"}'
-.\.venv\Scripts\python.exe -m uvicorn salon_pos.api:app --host 127.0.0.1 --port 8000
-```
-
-Pada GUI, masukkan kunci saat diminta. Alternatif: set `MANAGER_API_KEY` hanya pada
-terminal owner, atau `EMPLOYEE_API_KEY` pada terminal karyawan. GUI customer tidak
-mengirim kedua kunci tersebut. `SALON_API_URL` mengatur alamat backend GUI,
-default `http://127.0.0.1:8000`.
-
-Backend standar menolak akses owner bila MANAGER_API_KEY belum dikonfigurasi.
-Kunci karyawan mengidentifikasi karyawan di server; mengubah ID di client tidak
-memberi akses ke pekerjaan orang lain. Konfigurasi kunci adalah akses sederhana,
-belum pengelolaan akun/password. Deployment internet, HTTPS, dan pengelolaan akun
-bukan bagian dari setup localhost ini. Jangan memakai kunci demo untuk data nyata.
-Nomor HP booking baru dinormalisasi ke +62; format kontak data lama belum dimigrasi.
-
-## API
-
-Dokumentasi interaktif tersedia di `http://127.0.0.1:8000/docs` saat backend berjalan.
-
-| Method | Path | Akses dan fungsi |
+| Peran | Username | Password |
 |---|---|---|
-| GET | /layanan | Publik: menu dan harga dasar |
-| POST | /bookings | Publik: nama_lengkap, no_hp, id_layanan, tipe_kedatangan, waktu_booking (wajib untuk Booking), catatan_request opsional |
-| GET | /bookings/{id} | Header X-Booking-Token: status booking dan pekerjaan tanpa data komisi |
-| POST | /bookings/{id}/rating | X-Booking-Token: id_penugasan dan rating_customer |
-| GET | /reservasi | X-API-Key: antrean dengan filter status opsional |
-| POST | /reservasi/{id}/assign | X-API-Key: id_manager, harga_disepakati, id_karyawan opsional, id_layanan untuk reservasi lama |
-| POST | /reservasi/{id}/batal | X-API-Key: batalkan hanya antrean Menunggu |
-| GET | /karyawan | X-API-Key: data karyawan |
-| GET | /layanan/{id}/rekomendasi | X-API-Key: rekomendasi dan alternatif |
-| GET/POST | /penugasan | X-API-Key: daftar atau tambah layanan; isi id_transaksi untuk menambah ke transaksi belum lunas |
-| POST | /penugasan/{id}/selesai | X-API-Key: rating_customer opsional |
-| POST | /penugasan/{id}/batal | X-API-Key: batal tanpa akumulasi/komisi |
-| POST | /transaksi/{id}/bayar | X-API-Key: metode_pembayaran Tunai/QRIS/Debit/Transfer |
-| GET | /employee/me | X-Employee-Key: profil, pekerjaan, dan komisi sendiri |
-| POST | /employee/penugasan/{id}/selesai | X-Employee-Key: hanya pekerjaan sendiri |
-| GET | /laporan/keuangan, /laporan/layanan, /laporan/karyawan | X-API-Key: start/end dalam YYYY-MM-DD |
+| Owner | `owner` | `SalonDemo123!` |
+| Karyawan Sari | `sari` | `SalonDemo123!` |
+| Karyawan Dewi | `dewi` | `SalonDemo123!` |
 
-Endpoint lama POST /customers dan POST /reservasi hanya untuk owner. PATCH status
-reservasi hanya mendukung pembatalan Menunggu; Diproses/Selesai mengikuti aksi
-penugasan/pembayaran. Error menggunakan `detail` dengan 401, 404, 409, atau 422;
-503 menunjukkan konfigurasi akses owner belum tersedia.
+Demo menyediakan **Potong rambut Rp75.000** dan **Creambath Rp120.000**. Transaksi awal masih kosong. Coba selesaikan satu kunjungan untuk mengisi laporan dan komisi.
 
-## Struktur OOP dan pengujian
+**Data demo hilang ketika server demo dihentikan.** Akun dan layanan demo tidak otomatis dimasukkan ke database permanen.
 
-- `salon_pos/service.py`: use case serta validasi bisnis.
-- `salon_pos/repository.py`: abstract repository dan implementasi PostgreSQL dengan locking/transaksi.
-- `salon_pos/memory_repo.py`: implementasi demo/test dengan kontrak yang sama.
-- `salon_pos/assignment.py`: perhitungan urutan kandidat tanpa database.
-- `salon_pos/api.py` dan `client.py`: API serta client HTTP GUI.
-- `views.py`, `booking_views.py`, `app.py`: halaman OOP, komponen tabel, dan navigasi per peran.
-- `WORK_LOG.md`: hasil verifikasi dan referensi kelanjutan sesi.
+### Pilihan B: memakai database permanen
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest tests -q -p no:cacheprovider
+Pastikan PostgreSQL berjalan. Jika database proyek sudah terpasang, jalankan di terminal pertama:
+
+```bash
+./.venv/Scripts/python.exe start_server.py --migrate
 ```
 
-Tes PostgreSQL opsional membutuhkan `SALON_TEST_DATABASE_URL` yang menunjuk database
-**uji**, dengan hak membuat schema. Tes membuat schema sementara dan membersihkannya;
-jangan arahkan variabel ini ke produksi. Tes GUI membutuhkan Tk dan display Windows.
-Tes memeriksa alur tiga tampilan, hak akses, rating, pembatalan, pembayaran,
-perhitungan uang, transaksi atomik, serta penugasan bersamaan.
+`--migrate` menerapkan pembaruan tabel untuk versi ini, termasuk alasan kunjungan gagal dan jejak koreksi riwayat, lalu menjalankan server. Untuk pemakaian berikutnya, cukup:
 
-Gambar pada folder `assets/` berasal dari prototipe tampilan sebelumnya.
+```bash
+./.venv/Scripts/python.exe start_server.py
+```
+
+Isi koneksi saat diminta. Konfigurasi contoh pada laptop pengembangan:
+
+| Isian | Nilai contoh |
+|---|---|
+| Host | `127.0.0.1` |
+| Port | `5432` |
+| Database | `db_salon_pos` |
+| Username PostgreSQL | `postgres` |
+| Password PostgreSQL | `admin123` |
+
+Password tidak terlihat saat diketik. Ini normal. Kredensial di atas untuk **database**, sedangkan akun owner/karyawan digunakan pada halaman login GUI. Kredensial ini didokumentasikan untuk proyek contoh; instalasi PostgreSQL lain bisa memakai password berbeda.
+
+Setelah server berjalan, biarkan terminal pertama terbuka. Buka terminal kedua:
+
+```bash
+./.venv/Scripts/python.exe app.py
+```
+
+Tidak perlu memasukkan username, password aplikasi, atau kunci owner melalui argumen terminal. Login dan pembuatan akun dilakukan di GUI.
+
+### Jika database belum tersedia
+
+Pasang PostgreSQL beserta alat perintahnya (`psql` dan `createdb`) terlebih dahulu. Simpan password user `postgres` yang kamu buat saat instalasi dan pastikan service PostgreSQL berjalan. Jika hanya ingin mencoba menu aplikasi, gunakan demo agar langkah ini bisa dilewati.
+
+File `backup_db_salon_pos.sql` berisi tabel dan data awal proyek. Buat database kosong lalu restore backup. Contoh berikut memakai PostgreSQL di `H:/Postgres`; sesuaikan dengan lokasi instalasimu:
+
+```bash
+"H:/Postgres/bin/createdb.exe" -h 127.0.0.1 -U postgres -W db_salon_pos
+"H:/Postgres/bin/psql.exe" -X -h 127.0.0.1 -U postgres -W -d db_salon_pos --single-transaction -v ON_ERROR_STOP=1 -f backup_db_salon_pos.sql
+./.venv/Scripts/python.exe start_server.py --migrate
+```
+
+Restore hanya dilakukan sekali ke database baru yang kosong. Jika database sudah berisi transaksi, cukup jalankan migrasi tanpa restore ulang. `DDL - CREATE TABLE.sql` merupakan alternatif struktur kosong bagi pengembang; pengguna biasa cukup memakai backup.
+
+## 3. Masuk atau buat owner pertama
+
+Saat `app.py` dibuka, aplikasi memeriksa apakah owner sudah ada:
+
+- Jika belum ada, muncul **Buat akun owner pertama**. Isi username, password minimal 8 karakter, dan konfirmasi, lalu simpan.
+- Jika sudah ada, muncul **Masuk ke Salon POS**. Gunakan username serta password akun yang pernah dibuat.
+
+![Halaman login](docs/screenshots/login.png)
+
+Database di laptop pengembangan sudah memiliki username `owner`, `siska`, `rina`, dan `santi`. Password akun GUI mengikuti password yang dibuat saat pendaftaran. Password tersimpan sebagai hash sehingga password lama tidak bisa dibaca kembali dari database; README tidak menetapkan ulang password akun itu. Jika ingin mencoba dengan kredensial yang pasti tersedia, gunakan mode demo dan tabel akun pada langkah 2.
+
+| Akun | Menu |
+|---|---|
+| Owner | Live, Dashboard, Management |
+| Manager | Live |
+| Karyawan | Income, Feedback, Shift |
+
+Klik **Keluar akun** di kiri bawah untuk berganti pengguna. Customer tidak memiliki akun login pada alur aplikasi ini.
+
+## 4. Catat customer dan mulai layanan
+
+Buka **Live**, lalu tab **Registrasi**:
+
+1. Isi **Nama customer**.
+2. Isi nomor telepon dan email bila ada. Keduanya opsional.
+3. Pilih **Layanan & harga**.
+4. Klik **Cari staf**.
+5. Periksa staf yang disarankan, lalu klik **Mulai layanan**.
+
+![Rekomendasi staf sebelum memulai layanan](docs/screenshots/owner-recommendation.png)
+
+Rekomendasi mempertimbangkan skill, ketersediaan, jadwal libur, dan giliran berdasarkan akumulasi nilai layanan. Klik **Ubah data** jika ingin memperbaiki form. Setelah layanan dimulai, kunjungan muncul pada **Kunjungan berjalan**.
+
+### Memastikan sumber layanan dan harga
+
+Di bawah pilihan layanan, keterangan **Sumber** memperlihatkan nama database, mode, serta jumlah layanan. Pada mode permanen, layanan dan harga dibaca dari database yang terhubung ke server. Klik **Muat layanan** setelah master layanan berubah; daftar juga diperbarui saat registrasi aktif dan belum dikonfirmasi.
+
+Pada pemeriksaan `db_salon_pos` tanggal 1 Desember 2026, master berisi **Full Hair Coloring Rp350.000**. Jika yang muncul Potong rambut dan Creambath dengan harga demo, periksa apakah server masih memakai mode demo. Jika layanan berada di database lain, arahkan koneksi server ke database tersebut.
+
+### Customer yang datang kembali
+
+Gunakan nama, nomor telepon, dan email yang sama agar kunjungan menggunakan ID customer yang sama. Spasi tepi dan huruf besar/kecil pada nama/email dinormalisasi; nomor seperti `0812...` dan `+62812...` disamakan.
+
+Jika salah satu identitas berbeda, customer dianggap berbeda. Nama sama dengan kedua kontak kosong memakai satu identitas, jadi isi kontak untuk membedakan orang yang kebetulan bernama sama.
+
+## 5. Catat tamu batal atau tidak terlayani
+
+Setelah **Cari staf**, tersedia tombol **Tidak terlayani** dan **Tamu batal**. Gunakan Tidak terlayani ketika salon tidak bisa melayani, misalnya staf penuh. Gunakan Tamu batal ketika customer memilih membatalkan.
+
+1. Klik tombol yang sesuai.
+2. Isi alasan pada popup, 3 sampai 1.000 karakter.
+3. Klik **Simpan alasan**. Pilih **Kembali** jika tidak jadi mencatatnya.
+
+![Popup alasan tidak terlayani](docs/screenshots/owner-failure-reason.png)
+
+Identitas, layanan, waktu kejadian, status, dan alasan disimpan ke riwayat customer. Kunjungan ini tidak menghasilkan pemasukan atau komisi.
+
+Jika kunjungan sudah dimulai tetapi **belum dibayar**, tombol **Tamu batal** juga tersedia pada kartu **Kunjungan berjalan**. Pembatalan menutup kunjungan dan membuat staf kembali tersedia. Kunjungan yang sudah dibayar tidak dapat dibatalkan melalui tombol ini.
+
+## 6. Bayar dan selesaikan kunjungan
+
+Buka **Kunjungan berjalan**. Setiap kartu menunjukkan nama customer, layanan, karyawan, total, dan status pembayaran.
+
+![Kunjungan yang sedang berjalan](docs/screenshots/owner-ongoing.png)
+
+Ketika customer membayar:
+
+1. Klik **Bayar** pada kartu customer.
+2. Pilih **QRIS**, **Debit**, atau **Cash**.
+3. Setelah uang diterima, klik **Konfirmasi pembayaran**.
+
+![Pencatatan pembayaran](docs/screenshots/owner-payment.png)
+
+Aplikasi mencatat pembayaran yang diterima salon. QRIS dan Debit belum terhubung ke penyedia pembayaran untuk memproses atau memverifikasi uang secara otomatis.
+
+Setelah pembayaran tercatat:
+
+1. Isi rating 1 sampai 5 jika ada.
+2. Isi feedback maksimal 1.000 karakter jika ada. Rating dan feedback boleh kosong.
+3. Klik **Submit & selesaikan kunjungan**.
+
+![Rating dan feedback setelah pembayaran](docs/screenshots/owner-checkout-feedback.png)
+
+Kunjungan selesai, riwayat diperbarui, komisi dicatat, dan staf kembali tersedia. Jika jendela ditutup setelah pembayaran, klik **Lanjutkan feedback** pada kartu customer tanpa membayar ulang.
+
+## 7. Baca dashboard owner
+
+Buka **Dashboard**. Pilih **Semua waktu**, **Hari ini**, **7 hari terakhir**, atau **30 hari terakhir**. Klik **Muat ulang** untuk mengambil data terbaru.
+
+![Ringkasan dan grafik pemasukan](docs/screenshots/owner-dashboard.png)
+
+| Tampilan | Artinya |
+|---|---|
+| Pemasukan | Total pembayaran lunas dan jumlah transaksinya |
+| Tamu tidak terlayani | Jumlah kunjungan yang ditandai tidak terlayani |
+| Garis pemasukan harian | Perubahan pemasukan dari hari ke hari |
+| Donat layanan | Jumlah dan proporsi layanan selesai |
+| Batang nilai layanan | Perbandingan nilai layanan yang dihasilkan setiap staf |
+| Titik rating | Rata-rata rating staf pada skala 1 sampai 5 |
+
+Gulir untuk melihat seluruh panel. Klik **Detail** untuk memperbesar grafik serta membuka tabel nilainya. Jika jenis layanan banyak, donat menggabungkan sebagian kategori sebagai **Lainnya**, sementara tabel Detail tetap lengkap. Staf tanpa rating diberi keterangan.
+
+![Nilai layanan dan rating staf](docs/screenshots/owner-dashboard-performance.png)
+
+Bagian **Riwayat tamu batal / tidak terlayani** memuat nama, telepon, email, tanggal dan jam WIB, status, serta alasan. Pilih baris untuk membaca identitas dan alasan lengkap di bawahnya. Gulir mendatar untuk melihat kolom yang belum terlihat.
+
+![Identitas dan alasan kunjungan gagal](docs/screenshots/owner-failed-visits.png)
+
+Pemasukan mengikuti tanggal pembayaran. Layanan dan rating mengikuti tanggal pekerjaan selesai. Kunjungan gagal mengikuti waktu penutupan; untuk data lama yang belum punya waktu penutupan, aplikasi memakai waktu kunjungan tercatat. Pemasukan belum memperhitungkan biaya usaha sehingga belum merupakan laba bersih.
+
+## 8. Cari dan koreksi riwayat customer
+
+Buka **Management**, pilih **Customer**, cari nama, lalu klik baris customer. Riwayat memperlihatkan layanan serta kunjungan batal/tidak terlayani. Alasan kunjungan gagal ditampilkan pada kolom feedback riwayat.
+
+Jika ada kesalahan pencatatan:
+
+1. Pilih layanan selesai atau kunjungan batal/tidak terlayani.
+2. Klik **Koreksi / jejak perubahan**.
+3. Untuk layanan selesai, perbaiki nilai layanan, komisi, waktu selesai WIB, rating, atau feedback. Isi nominal sebagai angka seperti `350000` atau `350000.50`, tanpa `Rp` dan pemisah ribuan.
+4. Untuk kunjungan gagal, perbaiki kategori Batal/Tidak terlayani atau alasannya.
+5. Isi **Alasan koreksi**, lalu klik **Simpan koreksi**.
+
+![Form koreksi riwayat](docs/screenshots/owner-history-edit.png)
+
+Kolom **Perubahan** menunjukkan **Asli** atau **Diedit ... kali**. Buka kembali dialog dan pilih **Jejak perubahan** untuk memeriksa akun pengedit, waktu, alasan, serta data sebelum dan sesudah koreksi. Catatan perubahan lama tetap tersimpan.
+
+Koreksi nominal memperbarui total transaksi, laporan, dan akumulasi karyawan. Perubahan tanggal selesai dapat memindahkan penghasilan ke bulan lain. Koreksi catatan tidak memproses pengembalian uang atau transfer. Jika riwayat sudah diubah dari jendela lain, muat ulang sebelum menyimpan lagi agar data terbaru tidak tertimpa.
+
+## 9. Lihat penghasilan karyawan per bulan
+
+Di **Management**, buka **Karyawan**, lalu klik nama staf pada daftar kiri.
+
+![Penghasilan bulanan staf yang dipilih](docs/screenshots/owner-management.png)
+
+- **Penghasilan**: nilai layanan dan komisi karyawan.
+- **Layanan**: rincian pekerjaan pembentuk angka tersebut; koreksi riwayat juga bisa dibuka di sini.
+- **Riwayat bulan**: rekap penghasilan pada bulan lain.
+
+Pilihan awal **Bulan ini** menghitung sejak tanggal 1 menurut waktu pekerjaan selesai dalam WIB. Pekerjaan bulan sebelumnya, pekerjaan berjalan, dan pekerjaan dibatalkan tidak ikut dijumlahkan.
+
+![Rekap bulan sebelumnya](docs/screenshots/owner-income-history.png)
+
+Pilih bulan `YYYY-MM` pada pilihan **Bulan**, atau klik dua kali baris **Riwayat bulan**. Dengan keyboard, pilih baris lalu tekan Enter. Pilih **Bulan ini** untuk kembali. Bulan kosong menampilkan nol. Pada jendela kecil, gulir ringkasan untuk membaca catatan di bawah kartu.
+
+**Nilai layanan** adalah harga layanan yang dihasilkan staf. **Komisi** adalah bagian karyawan yang tercatat. Ringkasan memisahkan komisi transaksi customer lunas dan belum lunas. Gunakan sebagai acuan penggajian; gaji pokok, potongan, dan pencatatan transfer gaji belum tersedia.
+
+## 10. Buat akun staf
+
+Owner membuat akun untuk staf yang sudah terdaftar di database:
+
+1. Buka **Management**, lalu **Karyawan**.
+2. Pilih nama staf dan klik **Buat akun staf terpilih**.
+3. Periksa nama pada form, lalu isi username, password minimal 8 karakter, dan konfirmasi.
+4. Klik **Buat akun**. Berikan username dan password tersebut kepada staf.
+
+![Form akun staf terpilih](docs/screenshots/create-account.png)
+
+Nama tidak perlu dipilih ulang. Akun terhubung ke staf yang tadi diklik dan tersimpan di database. Jika staf sudah punya akun, form menunjukkan username aktif dan mencegah akun kedua.
+
+Profil Manager memperoleh menu Live; Stylist/Therapist memperoleh menu karyawan. Pembuatan profil staf baru, pengaturan skill, master layanan, dan persentase komisi belum tersedia melalui GUI; data master disiapkan di database.
+
+## 11. Gunakan akun karyawan
+
+Klik **Keluar akun**, lalu masuk dengan akun yang dibuat owner. Untuk demo, gunakan `sari` atau `dewi` dengan password `SalonDemo123!`. Karyawan hanya melihat data yang terhubung ke akunnya.
+
+### Income: pekerjaan dan komisi
+
+Income memperlihatkan total komisi, bagian dari transaksi lunas/belum lunas, serta riwayat aktivitas, layanan, tanggal, status, dan komisi.
+
+![Income karyawan](docs/screenshots/employee-income.png)
+
+Pilihan periode menyaring riwayat. Angka besar tetap total komisi sepanjang waktu; ringkasan periode berada pada bagian riwayat aktivitas. Pekerjaan berjalan belum menambah komisi. Komisi tercatat belum membuktikan bahwa uang sudah ditransfer ke rekening.
+
+### Feedback: penilaian customer
+
+Klik baris layanan untuk membaca feedback. Teks lebih dari 120 karakter diringkas; klik **Lihat lengkap** untuk membaca seluruh teks yang dapat digulir.
+
+![Feedback karyawan](docs/screenshots/employee-feedback.png)
+
+Rating kosong tidak dianggap nol dan tidak masuk rata-rata. Nilai rata-rata memakai dua desimal, sedangkan gambar bintang dibulatkan untuk tampilan.
+
+### Shift: ajukan libur
+
+Isi tanggal `YYYY-MM-DD`, misalnya `2026-12-08`, lalu klik **Ajukan libur**. Aplikasi menunjukkan tanggal paling awal yang boleh dipilih.
+
+![Pengajuan dan riwayat libur](docs/screenshots/employee-shift.png)
+
+Aturannya:
+
+- Ajukan minimal H-7. Pada 1 Desember, tanggal paling awal adalah 8 Desember.
+- Maksimal 2 karyawan libur pada hari yang sama. Pengajuan ketiga ditolak dan meminta memilih hari lain.
+- Satu karyawan tidak bisa mengajukan tanggal yang sama dua kali.
+- Pengajuan yang sesuai aturan langsung dicatat tanpa persetujuan owner tambahan.
+- Staf yang libur tidak masuk rekomendasi penugasan pada hari itu.
+
+Riwayat ada di bawah form. Pembatalan atau perubahan pengajuan libur tersimpan belum tersedia di GUI. Perhitungan tanggal menggunakan WIB.
+
+Halaman aktif Live, Dashboard, Income, Feedback, dan Shift diperbarui berkala. Gunakan **Muat ulang** jika ingin mengambil data terbaru saat itu juga.
+
+## 12. Tutup dan buka kembali aplikasi
+
+Klik **Keluar akun** untuk berganti pengguna atau tutup GUI jika sudah selesai. Pada terminal server, tekan **Ctrl+C** untuk menghentikannya.
+
+Data PostgreSQL tetap tersimpan. Saat ingin memakai lagi, jalankan `start_server.py` pada terminal pertama dan `app.py` pada terminal kedua. Data demo kembali ke kondisi awal setiap kali server demo dimulai ulang.
+
+Setelah memperbarui kode, tutup GUI dan server lama. Jalankan `start_server.py --migrate` bila ada pembaruan database, kemudian buka GUI kembali agar menggunakan versi terbaru.
+
+## Jika menemui kendala
+
+| Kendala | Yang dilakukan |
+|---|---|
+| `No module named psycopg2` | Jalankan `./.venv/Scripts/python.exe -m pip install -r requirements.txt`, lalu gunakan Python `.venv` untuk membuka server |
+| Git Bash menampilkan `command not found` | Gunakan `./.venv/Scripts/python.exe` dengan slash `/` |
+| Tidak bisa menghubungi server | Pastikan terminal server masih berjalan, lalu klik **Periksa koneksi** pada login |
+| Password PostgreSQL ditolak | Periksa koneksi database; contoh proyek memakai `postgres` / `admin123` |
+| Login GUI ditolak | Gunakan password akun GUI; akun demo hanya tersedia pada server demo |
+| Database tidak ditemukan | Periksa nama; jika instalasi baru, ikuti restore database kosong pada langkah 2 |
+| Patch belum lengkap | Hentikan server lama lalu jalankan `start_server.py --migrate` |
+| Layanan/harga berbeda | Periksa **Sumber**, database yang dipilih, dan mode demo; klik **Muat layanan** |
+| Port 8000 sedang dipakai | Hentikan server lama dengan Ctrl+C sebelum menjalankan yang baru |
+| Tidak ada staf tersedia | Periksa pekerjaan berjalan, jadwal libur, dan skill staf |
+| Tombol buat akun belum aktif | Pilih nama staf pada tabel Management |
+| Koreksi ditolak karena data berubah | Muat ulang riwayat dan periksa edit terbaru sebelum menyimpan lagi |
+| Sebagian tabel atau catatan belum terlihat | Gulir vertikal/mendatar atau perbesar jendela; ukuran minimum 1000 × 700 |
+| Tk tidak menemukan `init.tcl` | Gunakan Python dengan Tcl/Tk dan buat `.venv` dari instalasi tersebut |
+
+Pemeriksaan koneksi dan kesiapan database tanpa membuka server:
+
+```bash
+./.venv/Scripts/python.exe start_server.py --check
+```
+
+## Fitur yang belum tersedia
+
+Fokus aplikasi saat ini adalah pelayanan onsite. Endpoint booking/status/rating lama masih ada untuk pengembangan, tetapi aplikasi customer web/mobile, konsultasi/chat, slot booking, dan jam buka belum tersedia sebagai alur GUI pengguna. Reset password, transfer komisi, pengembalian pembayaran otomatis, dan pengaturan master salon melalui GUI juga belum tersedia.
+
+## Catatan pengembang
+
+Bagian ini opsional; pengguna cukup mengikuti langkah 1 sampai 12.
+
+Aplikasi memakai Tkinter/ttk untuk GUI, FastAPI untuk server, PostgreSQL untuk data permanen, serta repository in-memory untuk demo dan tes.
+
+| Lokasi | Isi |
+|---|---|
+| `app.py` | Jendela, login, navigasi |
+| `views.py`, `ui_theme.py` | Komponen, form akun, tabel, warna, font |
+| `live_views.py`, `history_views.py` | Live, pembayaran, dashboard, Management, alasan, koreksi |
+| `employee_views.py` | Income, Feedback, Shift |
+| `booking_views.py` | GUI booking lama untuk tes/integrasi |
+| `salon_pos/` | API, autentikasi, aturan bisnis, repository, client HTTP |
+| `start_server.py`, `sql/` | Pemeriksaan dan pembaruan database |
+| `tests/` | Tes fungsi, API, GUI, PostgreSQL |
+| `tools/capture_ui.py`, `docs/screenshots/` | Pembuatan dan hasil screenshot |
+| `WORK_LOG.md` | Catatan pekerjaan dan checkpoint |
+
+Server default berada di `http://127.0.0.1:8000`, dokumentasi API di `http://127.0.0.1:8000/docs`. `DATABASE_URL` menggantikan prompt koneksi server; `SALON_API_URL` mengatur alamat backend GUI.
+
+Jalankan tes:
+
+```bash
+./.venv/Scripts/python.exe -m pytest tests -q -p no:cacheprovider
+```
+
+Tes PostgreSQL memerlukan `SALON_TEST_DATABASE_URL` menuju database pengujian dan `psql` pada PATH untuk tes restore. Tes memakai schema sementara yang dibersihkan setelah selesai. Tes GUI memerlukan desktop aktif dan Tcl/Tk.
+
+Buat ulang screenshot pada Windows:
+
+```bash
+./.venv/Scripts/python.exe -m pip install -r requirements-visual.txt
+./.venv/Scripts/python.exe tools/capture_ui.py
+```
+
+Skrip membuka jendela dengan data buatan, mengambil screenshot, lalu menutupnya. Skrip tidak mengakses database salon.
+
+Desain mengikuti [UI/UX Pro Max dari Nextlevelbuilder](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill); keputusan penerapannya ada di [docs/design.md](docs/design.md). [Galeri screenshot](docs/ui-preview.html) dapat dibuka melalui server lokal:
+
+```bash
+./.venv/Scripts/python.exe -m http.server 8765 --bind 127.0.0.1 --directory docs
+```
+
+Buka `http://127.0.0.1:8765/ui-preview.html`. Galeri merupakan dokumentasi tampilan; aplikasi tetap berjalan sebagai GUI Python.
+
+Playwright CLI memeriksa galeri di browser. Jika ingin menjalankannya, pasang Node.js dan CLI, biarkan server galeri di atas berjalan, lalu gunakan terminal lain:
+
+```bash
+npm install -g @playwright/cli@latest
+playwright-cli -s=salon-visual open http://127.0.0.1:8765/ui-preview.html --browser msedge
+playwright-cli -s=salon-visual run-code --filename=tools/check_gallery.js
+playwright-cli -s=salon-visual close
+```
+
+Playwright memeriksa gambar dan tata letak galeri. Interaksi GUI desktop diperiksa melalui tes Tkinter.

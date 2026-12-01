@@ -23,14 +23,19 @@ class LocalApi:
 
 def settle(app, page):
     deadline = time.monotonic() + 5
-    while any(p.busy for p in app.pages.values()) and time.monotonic() < deadline:
+    def busy():
+        def pending(widget):
+            return getattr(widget,"busy",False) is True or any(pending(w) for w in widget.winfo_children())
+        return pending(app)
+    app.update()
+    while busy() and time.monotonic() < deadline:
         app.update()
         time.sleep(0.01)
     app.update()
-    assert not any(p.busy for p in app.pages.values()), "GUI request did not finish"
+    assert not busy(), "GUI request did not finish"
 
 
-def test_customer_form_to_owner_queue(monkeypatch, tk_gc):
+def test_legacy_customer_booking_form(monkeypatch, tk_gc):
     monkeypatch.delenv("MANAGER_API_KEY", raising=False)
     api = LocalApi(TestClient(create_demo_app()))
     try:
@@ -55,24 +60,3 @@ def test_customer_form_to_owner_queue(monkeypatch, tk_gc):
         assert form.name.get() == "Nia" and form.time.get() == ""
     finally:
         customer.destroy()
-
-    owner = SalonApp(api=LocalApi(api.client, {"X-API-Key": "owner-demo"}))
-    try:
-        owner.withdraw()
-        queue = owner.pages["Antrean booking"]
-        settle(owner, queue)
-        items = queue.table.tree.get_children()
-        assert len(items) == 1
-        queue.table.tree.selection_set(items[0])
-        owner.update()
-        assert queue.selected()["nama_lengkap"] == "Nia"
-        monkeypatch.setattr("booking_views.messagebox.askyesno", lambda *args, **kwargs: True)
-        queue.cancel_button.invoke()
-        settle(owner, queue)
-        assert not queue.table.tree.get_children()
-        queue.status.set("Batal")
-        queue.refresh()
-        settle(owner, queue)
-        assert len(queue.table.tree.get_children()) == 1
-    finally:
-        owner.destroy()

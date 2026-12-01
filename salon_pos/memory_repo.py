@@ -1,9 +1,10 @@
 """Repository in-memory (test/demo). Meniru perilaku trigger DB."""
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from threading import Lock, RLock
 
 from .errors import Conflict, Invalid, NotFound
-from .repository import SalonRepository, validate_assignment_context
+from .repository import SalonRepository, validate_assignment_context, normalize_customer, validate_leave
 
 EPOCH = datetime(1970, 1, 1)
 
@@ -17,6 +18,160 @@ class MemoryRepository(SalonRepository):
         self.karyawan, self.layanan, self.skills = {}, {}, {}  # skills: {id_karyawan: {id_skill: level}}
         self.customers, self.transaksi, self.tugas, self.reservasi = {}, {}, {}, {}
         self._seq = {"c": 0, "t": 0, "p": 0, "r": 0}
+        self.users, self.sessions = {}, {}
+        self._accounts_lock = Lock()
+        self._live_lock = RLock()
+        self.libur = []
+        self.edits = []
+
+    def history_edits(self, jenis, entity_id):
+        return [r for r in reversed(self.edits) if r["jenis"] == jenis and r["entity_id"] == entity_id]
+
+    def edit_history(self, jenis, entity_id, changes, version, username, alasan):
+        from copy import deepcopy
+        with self._live_lock:
+            row = (self.tugas if jenis == "layanan" else self.reservasi).get(entity_id)
+            if not row:
+                raise NotFound("Riwayat tidak ditemukan")
+            if row.get("edit_version",0) != version:
+                raise Conflict("Riwayat sudah berubah. Muat ulang sebelum mengedit lagi.")
+            if (jenis == "layanan" and row["status_tugas"] != "Selesai" or
+                    jenis == "kunjungan" and row["status_antrean"] != "Batal"):
+                raise Conflict("Hanya riwayat selesai atau batal yang dapat dikoreksi")
+            before = deepcopy(row)
+            row.update(changes,edit_version=version+1,edited_at=salon_now())
+            if jenis == "layanan":
+                staff = self.karyawan[row["id_karyawan"]]
+                staff["akumulasi_nilai"] += row["harga_disepakati"]-before["harga_disepakati"]
+                ratings = [j["rating_customer"] for j in self.tugas.values() if j["id_karyawan"] == row["id_karyawan"]
+                           and j["status_tugas"] == "Selesai" and j["rating_customer"] is not None]
+                staff["rating_rata_rata"] = round(sum(ratings)/len(ratings),2) if ratings else 0
+                self._refresh_total(row["id_transaksi"])
+            self.edits.append(dict(id_edit=len(self.edits)+1,jenis=jenis,entity_id=entity_id,username=username,alasan=alasan,
+                                   sebelum=before,sesudah=deepcopy(row),waktu_edit=salon_now()))
+            return dict(row)
+
+    def live_cancel(self, id_transaksi, alasan):
+        with self._live_lock:
+            transaction = self.transaksi.get(id_transaksi)
+            if not transaction:
+                raise NotFound("Kunjungan tidak ditemukan")
+            jobs = [j for j in self.tugas.values() if j["id_transaksi"] == id_transaksi]
+            if transaction["status_pembayaran"] != "Belum Lunas" or not transaction.get("live"):
+                raise Conflict("Hanya kunjungan Live yang belum dibayar dapat dibatalkan")
+            if not jobs or any(j["status_tugas"] != "Proses" for j in jobs):
+                raise Conflict("Kunjungan sudah diproses atau ditutup")
+            for job in jobs:
+                job["status_tugas"] = "Dibatalkan"
+                self.karyawan[job["id_karyawan"]]["status_tersedia"] = True
+            transaction.update(status_pembayaran="Batal",total_tagihan=0)
+            booking = self.reservasi[transaction["id_reservasi"]]
+            booking.update(status_antrean="Batal",unhandled=False,alasan_tidak_terlayani=alasan,ditutup_pada=salon_now())
+            return dict(booking)
+
+    def list_leave(self, id_karyawan):
+        with self._live_lock:
+            return sorted((dict(r) for r in self.libur if r["id_karyawan"] == id_karyawan),key=lambda r:r["tanggal"],reverse=True)
+
+    def request_leave(self, id_karyawan, tanggal):
+        with self._live_lock:
+            if self.karyawan.get(id_karyawan,{}).get("role") not in ("Stylist","Therapist"):
+                raise NotFound("Karyawan tidak ditemukan")
+            now = salon_now()
+            validate_leave(id_karyawan,tanggal,now.date(),[r for r in self.libur if r["tanggal"] == tanggal])
+            row = dict(id_karyawan=id_karyawan,tanggal=tanggal,diajukan_pada=now)
+            self.libur.append(row)
+            return dict(row)
+
+    def list_customers(self):
+        return list(self.customers.values())
+
+    def live_register(self, nama, no_hp, id_layanan, id_karyawan=None, unhandled=False, email=None, alasan=None, canceled=False):
+        from .assignment import Candidate, rank_candidates
+        with self._live_lock:
+            service = self.get_layanan(id_layanan)
+            if not service:
+                raise NotFound("Layanan tidak ditemukan")
+            if not unhandled:
+                candidates = rank_candidates([Candidate(**c) for c in self.get_candidates(id_layanan)])
+                if not candidates or candidates[0].id_karyawan != id_karyawan:
+                    raise Conflict("Ketersediaan/giliran berubah. Tekan Cancel lalu Confirm kembali.")
+                manager = next((k for k in self.karyawan.values() if k["role"] == "Manager"), None)
+                if not manager:
+                    raise Invalid("Data manager belum tersedia")
+            booking = self.create_booking(nama,no_hp,id_layanan,salon_now(),tipe="Walk-in",email=email)
+            booking["unhandled"] = unhandled and not canceled
+            if unhandled:
+                booking.update(status_antrean="Batal",alasan_tidak_terlayani=alasan,ditutup_pada=salon_now())
+                return booking
+            job = self.create_penugasan(booking["id_customer"],manager["id_karyawan"],id_layanan,
+                id_karyawan,service["harga_dasar"],booking["id_reservasi"])
+            self.transaksi[job["id_transaksi"]].update(live=True,checkout_selesai=False)
+            return job
+
+    def live_pay(self, id_transaksi, metode):
+        with self._live_lock:
+            row = self.transaksi.get(id_transaksi)
+            if not row:
+                raise NotFound("Transaksi tidak ditemukan")
+            if row["status_pembayaran"] != "Belum Lunas":
+                raise Conflict("Pembayaran sudah dicatat atau dibatalkan")
+            if not any(j["id_transaksi"] == id_transaksi and j["status_tugas"] != "Dibatalkan" for j in self.tugas.values()):
+                raise Conflict("Tidak ada layanan untuk dibayar")
+            row.update(status_pembayaran="Lunas",live=True,metode_pembayaran=metode,waktu_bayar=salon_now())
+            return row
+
+    def live_close(self, id_transaksi, reviews):
+        with self._live_lock:
+            transaction = self.transaksi.get(id_transaksi)
+            if not transaction:
+                raise NotFound("Transaksi tidak ditemukan")
+            if transaction["status_pembayaran"] != "Lunas" or transaction.get("checkout_selesai"):
+                raise Conflict("Bayar terlebih dahulu atau kunjungan sudah ditutup")
+            jobs = [j for j in self.tugas.values() if j["id_transaksi"] == id_transaksi and j["status_tugas"] != "Dibatalkan"]
+            if {j["id_penugasan"] for j in jobs} != set(reviews):
+                raise Invalid("Feedback harus sesuai semua layanan pada transaksi")
+            for job in jobs:
+                review = reviews[job["id_penugasan"]]
+                if job["status_tugas"] == "Proses":
+                    self._complete(job["id_penugasan"], review["rating"])
+                elif job["rating_customer"] is None and review["rating"] is not None:
+                    self.rate_job(job["id_penugasan"],review["rating"])
+                job["feedback"] = review["feedback"]
+            transaction["checkout_selesai"] = True
+            if transaction["id_reservasi"] in self.reservasi:
+                self.reservasi[transaction["id_reservasi"]]["status_antrean"] = "Selesai"
+            return {"id_transaksi": id_transaksi, "status": "Selesai"}
+
+    def list_users(self):
+        return [{k: u[k] for k in ("id_user", "username", "role", "id_karyawan")} for u in self.users.values()]
+
+    def create_user(self, username, password_hash, role, id_karyawan=None, *, first_owner=False):
+        with self._accounts_lock:
+            if first_owner and any(u["role"] == "owner" for u in self.users.values()):
+                raise Conflict("Akun owner sudah ada. Silakan login.")
+            if username in self.users or (id_karyawan is not None and any(
+                    u["id_karyawan"] == id_karyawan for u in self.users.values())):
+                raise Conflict("Username atau akun karyawan sudah digunakan")
+            user = dict(id_user=len(self.users) + 1, username=username, password_hash=password_hash,
+                        role=role, id_karyawan=id_karyawan)
+            self.users[username] = user
+            return next(u for u in self.list_users() if u["username"] == username)
+
+    def get_user(self, username):
+        return self.users.get(username)
+
+    def create_session(self, token_hash, id_user, expires_at):
+        self.sessions = {k: s for k, s in self.sessions.items() if s["expires_at"] > datetime.now(timezone.utc)}
+        self.sessions[token_hash] = dict(id_user=id_user, expires_at=expires_at)
+
+    def session_user(self, token_hash):
+        session = self.sessions.get(token_hash)
+        if session and session["expires_at"] > datetime.now(timezone.utc):
+            return next((u for u in self.list_users() if u["id_user"] == session["id_user"]), None)
+
+    def delete_session(self, token_hash):
+        self.sessions.pop(token_hash, None)
 
     def _next(self, k):
         self._seq[k] += 1
@@ -41,13 +196,16 @@ class MemoryRepository(SalonRepository):
             f"Skill {s} ({level})" for s, level in self.skills[k["id_karyawan"]].items()))
             for k in self.karyawan.values()]
 
-    def find_or_create_customer(self, nama, no_hp):
-        for c in self.customers.values():
-            if c["no_hp"] == no_hp:
-                return c
-        i = self._next("c")
-        self.customers[i] = dict(id_customer=i, nama_lengkap=nama, no_hp=no_hp)
-        return self.customers[i]
+    def find_or_create_customer(self, nama, no_hp, email=None):
+        nama,no_hp,email = normalize_customer(nama,no_hp,email)
+        with self._live_lock:
+            for c in self.customers.values():
+                old_name,old_phone,old_email = normalize_customer(c["nama_lengkap"],c["no_hp"],c.get("email"))
+                if (old_name.lower(),old_phone,old_email) == (nama.lower(),no_hp,email):
+                    return c
+            i = self._next("c")
+            self.customers[i] = dict(id_customer=i,nama_lengkap=nama,no_hp=no_hp,email=email)
+            return self.customers[i]
 
     def get_candidates(self, id_layanan):
         skill = self.layanan[id_layanan]["id_skill_dibutuhkan"]
@@ -56,6 +214,7 @@ class MemoryRepository(SalonRepository):
                      level_keahlian=self.skills[k["id_karyawan"]][skill])
                 for k in self.karyawan.values()
                 if k["status_tersedia"] and k["role"] in ("Stylist", "Therapist")
+                and not any(r["id_karyawan"] == k["id_karyawan"] and r["tanggal"] == salon_now().date() for r in self.libur)
                 and skill in self.skills[k["id_karyawan"]]]
 
     def _refresh_total(self, id_t):
@@ -83,6 +242,8 @@ class MemoryRepository(SalonRepository):
             raise NotFound("Karyawan tidak ditemukan")
         if not k["status_tersedia"]:
             raise Conflict("Karyawan sedang sibuk")
+        if any(r["id_karyawan"] == id_karyawan and r["tanggal"] == salon_now().date() for r in self.libur):
+            raise Conflict("Karyawan sedang libur hari ini")
         if id_transaksi is None:
             id_transaksi = self._next("t")
             self.transaksi[id_transaksi] = dict(id_transaksi=id_transaksi, id_customer=id_customer,
@@ -115,6 +276,9 @@ class MemoryRepository(SalonRepository):
             rows.append(dict(p, nama_layanan=self.layanan[p["id_layanan"]]["nama_layanan"],
                              nama_karyawan=self.karyawan[p["id_karyawan"]]["nama"],
                              nama_lengkap=self.customers[t["id_customer"]]["nama_lengkap"],
+                             id_customer=t["id_customer"], live=t.get("live", False),
+                             checkout_selesai=t.get("checkout_selesai", False),
+                             metode_pembayaran=t["metode_pembayaran"], waktu_transaksi=t["waktu_transaksi"],
                              id_reservasi=t["id_reservasi"], status_pembayaran=t["status_pembayaran"],
                              total_tagihan=t["total_tagihan"], waktu_bayar=t["waktu_bayar"]))
         return rows
@@ -128,6 +292,12 @@ class MemoryRepository(SalonRepository):
         return p
 
     def selesai(self, i, rating=None):
+        job = self._get_proses(i)
+        if self.transaksi[job["id_transaksi"]].get("live"):
+            raise Conflict("Kunjungan Live diselesaikan melalui pembayaran dan feedback oleh owner/manager")
+        return self._complete(i, rating)
+
+    def _complete(self, i, rating=None):
         p = self._get_proses(i)
         k = self.karyawan[p["id_karyawan"]]
         p.update(status_tugas="Selesai", rating_customer=rating, waktu_selesai=salon_now(),
@@ -142,6 +312,8 @@ class MemoryRepository(SalonRepository):
 
     def batal(self, i):
         p = self._get_proses(i)
+        if self.transaksi[p["id_transaksi"]].get("live"):
+            raise Conflict("Kunjungan Live diselesaikan melalui pembayaran dan feedback oleh owner/manager")
         p["status_tugas"] = "Dibatalkan"
         self.karyawan[p["id_karyawan"]]["status_tersedia"] = True
         self._refresh_total(p["id_transaksi"])
@@ -149,7 +321,7 @@ class MemoryRepository(SalonRepository):
             t = self.transaksi[p["id_transaksi"]]
             t["status_pembayaran"] = "Batal"
             if t["id_reservasi"] in self.reservasi:
-                self.reservasi[t["id_reservasi"]]["status_antrean"] = "Batal"
+                self.reservasi[t["id_reservasi"]].update(status_antrean="Batal",ditutup_pada=salon_now())
         return p
 
     def rate_job(self, id_penugasan, rating):
@@ -182,6 +354,7 @@ class MemoryRepository(SalonRepository):
     def list_reservasi(self, status=None):
         rows = [dict(r, nama_lengkap=self.customers[r["id_customer"]]["nama_lengkap"],
                      no_hp=self.customers[r["id_customer"]]["no_hp"],
+                     email=self.customers[r["id_customer"]].get("email"),
                      nama_layanan=self.layanan.get(r.get("id_layanan"), {}).get("nama_layanan"))
                 for r in self.reservasi.values() if status is None or r["status_antrean"] == status]
         return sorted(rows, key=lambda r: (r["waktu_booking"], r["id_reservasi"]))
@@ -189,8 +362,8 @@ class MemoryRepository(SalonRepository):
     def get_reservasi(self, id_reservasi):
         return self.reservasi.get(id_reservasi)
 
-    def create_booking(self, nama, no_hp, id_layanan, waktu_booking, catatan=None, tipe="Booking", token_hash=None):
-        customer = self.find_or_create_customer(nama, no_hp)
+    def create_booking(self, nama, no_hp, id_layanan, waktu_booking, catatan=None, tipe="Booking", token_hash=None, email=None):
+        customer = self.find_or_create_customer(nama, no_hp, email)
         if any(r["id_customer"] == customer["id_customer"] and (r["waktu_booking"] == waktu_booking
                or tipe == "Walk-in" and r["tipe_kedatangan"] == "Walk-in")
                and r["status_antrean"] in ("Menunggu", "Diproses") for r in self.reservasi.values()):
@@ -218,6 +391,8 @@ class MemoryRepository(SalonRepository):
         if i not in self.reservasi:
             raise NotFound("Reservasi tidak ditemukan")
         self.reservasi[i]["status_antrean"] = status
+        if status == "Batal":
+            self.reservasi[i]["ditutup_pada"] = salon_now()
         return self.reservasi[i]
 
     # --- laporan ---

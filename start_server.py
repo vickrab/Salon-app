@@ -1,7 +1,6 @@
 """Jalankan backend permanen; kredensial hanya disimpan selama proses hidup."""
 import argparse
 from getpass import getpass
-import json
 import os
 from pathlib import Path
 
@@ -9,9 +8,11 @@ import psycopg2
 from psycopg2.extensions import make_dsn
 
 
+
 PATCHES = (
     "patch_trigger_rating.sql", "patch_v2_guard.sql",
-    "patch_v3_booking.sql", "patch_v4_connected.sql",
+    "patch_v3_booking.sql", "patch_v4_connected.sql", "patch_v5_accounts.sql", "patch_v6_live.sql", "patch_v7_customer_identity.sql",
+    "patch_v8_employee_leave.sql", "patch_v9_history.sql",
 )
 BASE_TABLES = {
     "customers", "karyawan", "skills", "karyawan_skills", "layanan_salon",
@@ -27,7 +28,8 @@ def database_error_message(error):
     if "no password supplied" in message:
         return "Password PostgreSQL belum diberikan."
     if "database" in message and "does not exist" in message:
-        return "Database tujuan tidak ditemukan. Periksa nama database."
+        return ("Database tujuan tidak ditemukan. Periksa nama database; "
+                "untuk setup baru, ikuti langkah restore backup_db_salon_pos.sql di README.")
     if "connection refused" in message or "timeout expired" in message:
         return "Server PostgreSQL tidak dapat dihubungi. Periksa service, host, dan port."
     if error.pgcode == "42501":
@@ -66,11 +68,19 @@ def prepare_database(connection, migrate=False):
         cur.execute("""SELECT table_name, column_name FROM information_schema.columns
                        WHERE table_schema = 'public'""")
         columns = set(cur.fetchall())
-        required = {("reservasi_antrean", "id_layanan"),
+        required = {("detail_penugasan", "feedback"), ("reservasi_antrean", "unhandled"),
+                    ("transaksi_header", "checkout_selesai"), ("transaksi_header", "live"),("reservasi_antrean", "id_layanan"),
                     ("reservasi_antrean", "token_hash"),
-                    ("transaksi_header", "waktu_bayar")}
+                    ("transaksi_header", "waktu_bayar"),
+                    ("app_users", "password_hash"), ("app_sessions", "expires_at"),
+                    ("karyawan_libur", "tanggal"), ("karyawan_libur", "diajukan_pada"),
+                    ("history_edits", "sebelum"), ("reservasi_antrean", "alasan_tidak_terlayani"),
+                    ("detail_penugasan", "edit_version")}
         if not required <= columns:
-            raise ValueError("Patch booking belum lengkap. Jalankan dengan --migrate.")
+            raise ValueError("Patch aplikasi belum lengkap. Jalankan dengan --migrate.")
+        cur.execute("SELECT to_regclass('public.customers_identity_key') IS NOT NULL")
+        if not cur.fetchone()[0]:
+            raise ValueError("Patch identitas customer belum lengkap. Jalankan dengan --migrate.")
         cur.execute("""SELECT tgname FROM pg_trigger
                        WHERE tgrelid = 'public.detail_penugasan'::regclass
                          AND tgenabled IN ('O', 'A') AND NOT tgisinternal""")
@@ -96,24 +106,6 @@ def prepare_database(connection, migrate=False):
         return cur.fetchall()
 
 
-def configure_keys(employees):
-    owner = os.getenv("MANAGER_API_KEY") or getpass("Buat/masukkan kunci owner: ")
-    if not owner.strip():
-        raise ValueError("Kunci owner tidak boleh kosong.")
-    raw = os.getenv("EMPLOYEE_API_KEYS")
-    keys = json.loads(raw) if raw else {
-        str(employee_id): getpass(f"Kunci karyawan {employee_id} ({name}): ")
-        for employee_id, name in employees
-    }
-    if (not isinstance(keys, dict) or set(keys) != {str(row[0]) for row in employees}
-            or any(not isinstance(key, str) or not key.strip() for key in keys.values())):
-        raise ValueError("EMPLOYEE_API_KEYS harus memuat kunci untuk setiap Stylist/Therapist.")
-    if len(set(keys.values()) | {owner}) != len(keys) + 1:
-        raise ValueError("Kunci owner dan setiap karyawan harus berbeda.")
-    os.environ["MANAGER_API_KEY"] = owner
-    os.environ["EMPLOYEE_API_KEYS"] = json.dumps(keys)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Periksa kesiapan tanpa menjalankan server")
@@ -123,11 +115,11 @@ def main():
     try:
         dsn = database_dsn()
         connection = psycopg2.connect(dsn, connect_timeout=5)
-        employees = prepare_database(connection, args.migrate)
+        prepare_database(connection, args.migrate)
         print("Database dan master data siap.")
         if args.check:
             return 0
-        configure_keys(employees)
+        print("Pembuatan akun owner dan karyawan dilakukan melalui GUI.")
         os.environ["DATABASE_URL"] = dsn
     except (ValueError, psycopg2.Error) as error:
         print(str(error) if isinstance(error, ValueError) else

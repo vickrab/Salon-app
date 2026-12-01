@@ -36,6 +36,11 @@ def pg_repo():
             cursor.execute((root / "sql/patch_v2_guard.sql").read_text(encoding="utf-8").replace("public.", schema + "."))
             for _ in range(2):
                 cursor.execute((root / "sql/patch_v4_connected.sql").read_text(encoding="utf-8"))
+                cursor.execute((root / "sql/patch_v5_accounts.sql").read_text(encoding="utf-8"))
+                cursor.execute((root / "sql/patch_v6_live.sql").read_text(encoding="utf-8"))
+                cursor.execute((root / "sql/patch_v7_customer_identity.sql").read_text(encoding="utf-8"))
+                cursor.execute((root / "sql/patch_v8_employee_leave.sql").read_text(encoding="utf-8"))
+                cursor.execute((root / "sql/patch_v9_history.sql").read_text(encoding="utf-8"))
             cursor.execute("INSERT INTO skills (nama_skill) VALUES ('Potong')")
             cursor.execute("""INSERT INTO layanan_salon
                               (nama_layanan, kategori, id_skill_dibutuhkan, harga_dasar, estimasi_durasi_menit)
