@@ -35,6 +35,19 @@ class ServiceIn(ServicePriceIn):
     estimasi_durasi_menit: int = Field(gt=0,le=1440,strict=True)
 
 
+class StaffIn(BaseModel):
+    model_config = {"extra": "forbid", "str_strip_whitespace": True}
+    nama: str = Field(min_length=1, max_length=100)
+    kontak: str = Field(min_length=1, max_length=20)
+    role: Literal["Manager", "Stylist", "Therapist", "Kasir"] = "Stylist"
+    persentase_komisi: Decimal = Field(ge=0, le=100, max_digits=5, decimal_places=2)
+
+
+class StaffSkillsIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    skills: dict[int, Literal["Junior", "Senior", "Master"]]
+
+
 class LoginIn(BaseModel):
     model_config = {"extra": "forbid"}
     username: str = Field(min_length=3, max_length=50)
@@ -43,6 +56,12 @@ class LoginIn(BaseModel):
 
 class EmployeeAccountIn(LoginIn):
     id_karyawan: int = Field(gt=0)
+
+
+class AccountUpdateIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    username: str = Field(min_length=3, max_length=50)
+    password: str = Field(default="", max_length=128)
 
 
 class CustomerIn(BaseModel):
@@ -258,6 +277,24 @@ def create_app(service: Optional[SalonService] = None, *, manager_key=None, empl
         role = "manager" if employee and employee["role"] == "Manager" else "employee"
         return AuthService(s.repo).create_account(b.username, b.password, role, b.id_karyawan)
 
+    @app.put("/accounts/employees/{employee_id}", dependencies=[Depends(account_owner)])
+    def update_employee_account(employee_id: int, b: AccountUpdateIn, s=Depends(svc)):
+        return AuthService(s.repo).update_employee_account(employee_id, b.username, b.password)
+
+    @app.post("/staff", status_code=201, dependencies=[Depends(account_owner)])
+    def create_staff(b: StaffIn, s=Depends(svc)):
+        return s.repo.create_staff(**b.model_dump())
+
+    @app.get("/staff/{employee_id}/skills", dependencies=[Depends(account_owner)])
+    def staff_skills(employee_id: int, s=Depends(svc)):
+        return s.repo.staff_skills(employee_id)
+
+    @app.put("/staff/{employee_id}/skills", dependencies=[Depends(account_owner)])
+    def save_staff_skills(employee_id: int, b: StaffSkillsIn, s=Depends(svc)):
+        if not set(b.skills).issubset({r["id_skill"] for r in s.repo.list_skills()}):
+            raise Invalid("Keahlian tidak ditemukan")
+        return s.repo.save_staff_skills(employee_id, b.skills)
+
     @app.get("/auth/me")
     def me(user=Depends(session_user)):
         return user
@@ -333,6 +370,24 @@ def create_app(service: Optional[SalonService] = None, *, manager_key=None, empl
     @app.post("/layanan",status_code=201,dependencies=[Depends(account_owner)])
     def create_service(b: ServiceIn, s=Depends(svc)):
         return s.create_layanan(**b.model_dump())
+
+    @app.put("/layanan/{service_id}", dependencies=[Depends(account_owner)])
+    def edit_service(service_id: int, b: ServiceIn, s=Depends(svc)):
+        body = b.model_dump()
+        body["nama_layanan"], body["kategori"] = b.nama_layanan.strip(), b.kategori.strip()
+        if not body["nama_layanan"] or not body["kategori"]:
+            raise Invalid("Nama layanan dan kategori wajib diisi")
+        if not any(r["id_skill"] == b.id_skill_dibutuhkan for r in s.repo.list_skills()):
+            raise Invalid("Keahlian tidak ditemukan")
+        return s.repo.edit_service(service_id, body)
+
+    @app.delete("/layanan/{service_id}", dependencies=[Depends(account_owner)])
+    def delete_service(service_id: int, s=Depends(svc)):
+        return s.repo.delete_record("service", service_id)
+
+    @app.delete("/staff/{employee_id}", dependencies=[Depends(account_owner)])
+    def delete_staff(employee_id: int, s=Depends(svc)):
+        return s.repo.delete_record("staff", employee_id)
 
     @app.patch("/layanan/{id_layanan}/harga",dependencies=[Depends(account_owner)])
     def update_service_price(id_layanan: int, b: ServicePriceIn, s=Depends(svc)):

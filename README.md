@@ -109,6 +109,12 @@ File `backup_db_salon_pos.sql` berisi tabel dan data awal proyek. Buat database 
 
 Restore hanya dilakukan sekali ke database baru yang kosong. Jika database sudah berisi transaksi, cukup jalankan migrasi tanpa restore ulang. `DDL - CREATE TABLE.sql` merupakan alternatif struktur kosong bagi pengembang; pengguna biasa cukup memakai backup.
 
+### Mengelola karyawan dan layanan
+
+Di **Management > Karyawan**, klik **Tambah karyawan** untuk membuat identitas staf baru. Daftar langsung dimuat ulang setelah disimpan. Pilih staf lalu gunakan **Edit skill** untuk mengatur Junior/Senior/Master; tanda `-` menghapus keahlian tersebut. Gunakan **Akun staf** untuk membuat atau mengedit username dan password staf terpilih. Username login berbeda dari nama karyawan. Kosongkan password saat mengedit untuk mempertahankan password lama. Perubahan akun mengakhiri sesi staf sehingga perlu login kembali; ID karyawan, riwayat layanan, dan komisi tetap tersimpan.
+
+Di **Management > Layanan**, pilih layanan lalu gunakan **Edit layanan** untuk mengubah nama, kategori, harga, durasi, dan keahlian. Harga transaksi lama tetap tersimpan. **Hapus staf** dan **Hapus layanan** meminta konfirmasi dan hanya menghapus data yang belum terhubung dengan akun, jadwal, atau transaksi; data yang sudah dipakai ditolak agar riwayat tetap utuh.
+
 ## 3. Masuk atau buat owner pertama
 
 Saat `app.py` dibuka, aplikasi memeriksa apakah owner sudah ada:

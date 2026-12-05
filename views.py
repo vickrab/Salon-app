@@ -168,9 +168,10 @@ class EmployeeAccountsPage(ApiPage):
         super().__init__(parent, api)
         self.employee_id = employee["id_karyawan"]
         self.saved_username = None
+        self.existing_account = False
         ttk.Label(self,text="AKUN LOGIN",style="Step.TLabel").pack(anchor="w",pady=(0,8))
         ttk.Label(self,text=employee["nama"],style="LoginTitle.TLabel").pack(anchor="w")
-        self.caption = ttk.Label(self,text="Buat akses masuk untuk staf yang sudah kamu pilih.",
+        self.caption = ttk.Label(self,text="Akun ini terhubung ke staf di atas; username tidak mengubah nama atau identitas staf.",
                                  style="Muted.TLabel",wraplength=440)
         self.caption.pack(anchor="w",pady=(8,20))
         self.username = ttk.Entry(self)
@@ -188,9 +189,13 @@ class EmployeeAccountsPage(ApiPage):
     def refresh(self):
         def loaded(result):
             account = next((u for u in result["accounts"] if u["id_karyawan"] == self.employee_id),None)
-            self.submit_button.state(["disabled" if account else "!disabled"])
+            self.existing_account = account is not None
+            self.submit_button.state(["!disabled"])
+            self.submit_button.configure(text="Simpan akun" if account else "Buat akun")
             if account:
-                self.caption.configure(text=f"Akun aktif: {account['username']}. Staf ini sudah memiliki akses masuk.")
+                self.username.delete(0,"end")
+                self.username.insert(0,account["username"])
+                self.caption.configure(text=f"Akun aktif: {account['username']}. Kosongkan password untuk mempertahankannya. Perubahan akun mengakhiri sesi staf.")
             if self.saved_username:
                 self.message.configure(text=f"Akun {self.saved_username} tersimpan di database.")
         self.request("GET","/accounts/employees",loaded)
@@ -206,5 +211,9 @@ class EmployeeAccountsPage(ApiPage):
             self.password.delete(0,"end")
             self.confirm.delete(0,"end")
             self.refresh()
-        self.request("POST","/accounts/employees",created,json={"username":self.username.get(),
-                     "password":self.password.get(),"id_karyawan":self.employee_id})
+        body = {"username":self.username.get(), "password":self.password.get()}
+        if not self.existing_account:
+            body["id_karyawan"] = self.employee_id
+        self.request("PUT" if self.existing_account else "POST",
+                     f"/accounts/employees/{self.employee_id}" if self.existing_account else "/accounts/employees",
+                     created,json=body)

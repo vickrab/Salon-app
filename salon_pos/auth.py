@@ -52,6 +52,14 @@ class AuthService:
             raise Invalid("Hanya akun karyawan yang boleh dihubungkan dengan ID karyawan")
         return self.repo.create_user(username, hash_password(password), role, id_karyawan, first_owner=first_owner)
 
+    def update_employee_account(self, employee_id, username, password):
+        username = username.strip().lower()
+        if not re.fullmatch(r"[a-z0-9_.-]{3,50}", username):
+            raise Invalid("Username 3-50 karakter: huruf, angka, titik, garis bawah atau tanda minus")
+        if password and (not 8 <= len(password) <= 128 or not password.strip()):
+            raise Invalid("Password harus 8-128 karakter dan tidak boleh hanya spasi")
+        return self.repo.update_employee_account(employee_id, username, hash_password(password) if password else None)
+
     def login(self, username, password):
         user = self.repo.get_user(username.strip().lower())
         # Unknown users still perform the password hash to avoid a quick username oracle.

@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 from decimal import Decimal
 import tkinter as tk
-from tkinter import ttk, font
+from tkinter import ttk, font, messagebox
 
 from views import ApiPage, DataTable, EmployeeAccountsPage, rupiah
 from ui_theme import BACKGROUND, INK, ACCENT, MUTED, SOFT, BORDER
@@ -289,8 +289,14 @@ class HistoryPage(ApiPage):
         self.search.bind("<Return>",lambda e:self.refresh())
         ttk.Button(toolbar,text="Cari",command=self.refresh).pack(side="left")
         if kind == "employees":
-            self.account_button = ttk.Button(toolbar,text="Buat akun staf terpilih",command=self.accounts,state="disabled")
+            actions = ttk.Frame(self)
+            actions.pack(fill="x",pady=(0,10))
+            self.account_button = ttk.Button(actions,text="Akun staf",command=self.accounts,state="disabled")
             self.account_button.pack(side="left",padx=(10,0))
+            ttk.Button(actions,text="Tambah karyawan",command=self.add_staff).pack(side="left",padx=(8,0))
+            self.skills_button = ttk.Button(actions,text="Edit skill",command=self.edit_skills,state="disabled")
+            self.skills_button.pack(side="left",padx=(8,0))
+            ttk.Button(actions,text="Hapus staf",command=self.delete_staff).pack(side="left",padx=(8,0))
         people_parent = detail_parent = self
         if kind == "employees":
             content = ttk.Frame(self)
@@ -393,6 +399,7 @@ class HistoryPage(ApiPage):
         self.history.set_rows([])
         if self.kind == "employees":
             self.account_button.state(["!disabled" if selection else "disabled"])
+            self.skills_button.state(["!disabled" if selection else "disabled"])
             self.income_value.configure(text="-")
             self.income_commission.configure(text="-")
             self.income_note.configure(text="Memuat penghasilan..." if selection else "Pilih staf untuk melihat penghasilan.")
@@ -464,13 +471,37 @@ class HistoryPage(ApiPage):
                 self.details.select(0)
                 self.select()
 
+    def delete_staff(self):
+        selected = self.people.tree.selection()
+        if not selected or self.busy:
+            return
+        values = self.people.tree.item(selected[0],"values")
+        if messagebox.askyesno("Hapus karyawan",f"Hapus {values[1]}? Data yang memiliki akun atau riwayat tidak dapat dihapus.",parent=self):
+            self.request("DELETE",f"/staff/{values[0]}",lambda result:self.refresh())
+
+    def add_staff(self):
+        StaffDialog(self,self.api,self.staff_saved)
+
+    def staff_saved(self, row):
+        if self.busy:
+            self.after(100,lambda:self.staff_saved(row))
+            return
+        self.search.delete(0,"end")
+        self.refresh()
+
+    def edit_skills(self):
+        selected = self.people.tree.selection()
+        if selected:
+            values = self.people.tree.item(selected[0],"values")
+            StaffSkillsDialog(self,self.api,int(values[0]),values[1])
+
     def accounts(self):
         selected = self.people.tree.selection()
         if not selected:
             return
         values = self.people.tree.item(selected[0],"values")
         window = tk.Toplevel(self)
-        window.title("Buat akun / " + values[1])
+        window.title("Akun staf / " + values[1])
         window.geometry("540x540")
         window.minsize(500,520)
         window.transient(self.winfo_toplevel())
@@ -479,17 +510,87 @@ class HistoryPage(ApiPage):
         page.refresh()
 
 
+class StaffDialog(tk.Toplevel):
+    def __init__(self,parent,api,on_saved):
+        super().__init__(parent)
+        self.title("Tambah karyawan")
+        self.transient(parent.winfo_toplevel())
+        self.page = ApiPage(self,api)
+        self.page.pack(fill="both",expand=True)
+        self.entries = {}
+        for key,label in (("nama","Nama karyawan"),("kontak","Kontak"),("persentase_komisi","Komisi (%)")):
+            ttk.Label(self.page,text=label).pack(anchor="w")
+            entry = ttk.Entry(self.page)
+            entry.pack(fill="x",pady=(4,10))
+            self.entries[key] = entry
+        self.entries["persentase_komisi"].insert(0,"30")
+        ttk.Label(self.page,text="Peran").pack(anchor="w")
+        self.role = ttk.Combobox(self.page,values=("Stylist","Therapist","Manager","Kasir"),state="readonly")
+        self.role.current(0)
+        self.role.pack(fill="x",pady=(4,12))
+        self.on_saved = on_saved
+        ttk.Button(self.page,text="Simpan karyawan",command=self.save).pack(fill="x")
+        self.entries["nama"].focus_set()
+
+    def save(self):
+        body = {k:e.get() for k,e in self.entries.items()}
+        body["role"] = self.role.get()
+        def saved(row):
+            self.on_saved(row)
+            self.destroy()
+        self.page.request("POST","/staff",saved,json=body)
+
+
+class StaffSkillsDialog(tk.Toplevel):
+    def __init__(self,parent,api,employee_id,name):
+        super().__init__(parent)
+        self.title("Edit skill / " + name)
+        self.transient(parent.winfo_toplevel())
+        self.employee_id = employee_id
+        self.page = ApiPage(self,api)
+        self.page.pack(fill="both",expand=True)
+        ttk.Label(self.page,text="Pilih tingkat keahlian; - berarti tidak memiliki skill.",wraplength=440).pack(anchor="w")
+        self.fields = {}
+        self.save_button = ttk.Button(self.page,text="Simpan skill",command=self.save,state="disabled")
+        self.save_button.pack(side="bottom",fill="x",pady=10)
+        self.area = ScrollArea(self.page)
+        self.area.pack(fill="both",expand=True)
+        self.geometry("520x480")
+        self.page.request("GET","/skills",self.catalog_loaded)
+
+    def catalog_loaded(self,rows):
+        for row in rows:
+            ttk.Label(self.area.body,text=row["nama_skill"]).pack(anchor="w")
+            field = ttk.Combobox(self.area.body,values=("-","Junior","Senior","Master"),state="readonly")
+            field.set("-")
+            field.pack(fill="x",pady=(4,10))
+            self.fields[row["id_skill"]] = field
+        def loaded(skills):
+            for key,field in self.fields.items():
+                field.set(skills.get(str(key),skills.get(key,"-")))
+            self.save_button.state(["!disabled"])
+        self.page.request("GET",f"/staff/{self.employee_id}/skills",loaded)
+
+    def save(self):
+        if self.save_button.instate(["disabled"]):
+            return
+        skills = {key:field.get() for key,field in self.fields.items() if field.get() != "-"}
+        self.page.request("PUT",f"/staff/{self.employee_id}/skills",lambda result:
+                          self.page.message.configure(text="Skill karyawan tersimpan."),json={"skills":skills})
+
+
 class AddServiceDialog(tk.Toplevel):
-    def __init__(self,parent):
+    def __init__(self,parent,service=None):
         super().__init__(parent)
         self.parent = parent
-        self.title("Tambah layanan salon")
+        self.service = service
+        self.title("Edit layanan salon" if service else "Tambah layanan salon")
         self.geometry("640x590")
         self.minsize(560,550)
         self.transient(parent.winfo_toplevel())
         self.page = ApiPage(self,parent.api)
         self.page.pack(fill="both",expand=True)
-        ttk.Label(self.page,text="Tambah layanan",style="CardTitle.TLabel").pack(anchor="w")
+        ttk.Label(self.page,text="Edit layanan" if service else "Tambah layanan",style="CardTitle.TLabel").pack(anchor="w")
         ttk.Label(self.page,text="Isi layanan yang dijual salon dan pilih keahlian staf yang dibutuhkan.",
                   wraplength=560,style="Muted.TLabel").pack(anchor="w",pady=(6,14))
         form = ttk.Frame(self.page)
@@ -501,7 +602,7 @@ class AddServiceDialog(tk.Toplevel):
             row,col = divmod(index,2)
             ttk.Label(form,text=label).grid(row=row*2,column=col,sticky="w",padx=6,pady=(8,4))
             entry = ttk.Entry(form)
-            entry.insert(0,initial)
+            entry.insert(0,str(service[key]) if service else initial)
             entry.grid(row=row*2+1,column=col,sticky="ew",padx=6)
             self.fields[key] = entry
         ttk.Label(self.page,text="Keahlian yang dibutuhkan").pack(anchor="w",pady=(16,4))
@@ -516,7 +617,7 @@ class AddServiceDialog(tk.Toplevel):
             self.skills = rows
             self.skill.configure(values=[f"{s['nama_skill']} / {s['jumlah_karyawan']} staf" for s in rows])
             if rows:
-                self.skill.current(0)
+                self.skill.current(next((i for i,r in enumerate(rows) if service and r["id_skill"] == service["id_skill_dibutuhkan"]),0))
                 self.submit_button.state(["!disabled"])
             else:
                 self.page.message.configure(text="Belum ada keahlian di database. Siapkan master keahlian terlebih dahulu.")
@@ -537,9 +638,10 @@ class AddServiceDialog(tk.Toplevel):
             return
         body["id_skill_dibutuhkan"] = self.skills[self.skill.current()]["id_skill"]
         def saved(row):
-            self.destroy()
             self.parent.refresh(saved_id=row["id_layanan"],notice=f"Layanan {row['nama_layanan']} tersimpan di sumber data aktif.")
-        self.page.request("POST","/layanan",saved,json=body)
+            self.destroy()
+        self.page.request("PUT" if self.service else "POST",
+                          f"/layanan/{self.service['id_layanan']}" if self.service else "/layanan",saved,json=body)
 
 
 class ServicesPage(ApiPage):
@@ -553,6 +655,8 @@ class ServicesPage(ApiPage):
         ttk.Label(heading,text="Layanan salon",style="CardTitle.TLabel").pack(side="left")
         ttk.Button(heading,text="Tambah layanan",style="Primary.TButton",command=self.add).pack(side="right")
         ttk.Button(heading,text="Muat ulang",command=self.refresh).pack(side="right",padx=8)
+        ttk.Button(heading,text="Edit layanan",command=self.edit_service).pack(side="right",padx=8)
+        ttk.Button(heading,text="Hapus layanan",command=self.delete_service).pack(side="right",padx=8)
         self.source = ttk.Label(self,text="Memuat layanan dari server...",style="Muted.TLabel",wraplength=650)
         self.source.pack(anchor="w",pady=(8,12))
         price_bar = ttk.Frame(self)
@@ -603,6 +707,22 @@ class ServicesPage(ApiPage):
             self.dialog.lift()
             return
         self.dialog = AddServiceDialog(self)
+
+    def edit_service(self):
+        selected = self.table.tree.selection()
+        if selected and not self.busy:
+            if self.dialog and self.dialog.winfo_exists():
+                self.dialog.lift()
+                return
+            self.dialog = AddServiceDialog(self,self.rows[self.table.tree.item(selected[0],"values")[0]])
+
+    def delete_service(self):
+        selected = self.table.tree.selection()
+        if not selected or self.busy:
+            return
+        row = self.rows[self.table.tree.item(selected[0],"values")[0]]
+        if messagebox.askyesno("Hapus layanan",f"Hapus {row['nama_layanan']}? Layanan yang memiliki riwayat tidak dapat dihapus.",parent=self):
+            self.request("DELETE",f"/layanan/{row['id_layanan']}",lambda result:self.refresh())
 
     def save_price(self):
         selected = self.table.tree.selection()

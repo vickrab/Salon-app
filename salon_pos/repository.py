@@ -89,6 +89,18 @@ class SalonRepository(ABC):
     @abstractmethod
     def update_harga(self, id_layanan, harga_dasar): ...
     @abstractmethod
+    def edit_service(self, service_id, body): ...
+    @abstractmethod
+    def delete_record(self, kind, record_id): ...
+    @abstractmethod
+    def create_staff(self, nama, kontak, role, persentase_komisi): ...
+    @abstractmethod
+    def staff_skills(self, employee_id): ...
+    @abstractmethod
+    def save_staff_skills(self, employee_id, skills): ...
+    @abstractmethod
+    def update_employee_account(self, employee_id, username, password_hash): ...
+    @abstractmethod
     def list_karyawan(self): ...
     @abstractmethod
     def find_or_create_customer(self, nama, no_hp, email=None): ...
@@ -228,6 +240,62 @@ class PostgresRepository(SalonRepository):
     @staticmethod
     def _range(start: date, end: date):
         return start, end + timedelta(days=1)
+
+    def update_employee_account(self, employee_id, username, password_hash):
+        import psycopg2
+        try:
+            with self._cur() as cur:
+                cur.execute("""UPDATE app_users SET username=%s,password_hash=COALESCE(%s,password_hash)
+                    WHERE id_karyawan=%s AND role IN ('employee','manager')
+                    RETURNING id_user,username,role,id_karyawan""", (username,password_hash,employee_id))
+                user = cur.fetchone()
+                if not user:
+                    raise NotFound("Akun karyawan tidak ditemukan")
+                cur.execute("DELETE FROM app_sessions WHERE id_user=%s", (user["id_user"],))
+                return user
+        except psycopg2.errors.UniqueViolation:
+            raise Conflict("Username sudah digunakan") from None
+
+    def edit_service(self, service_id, body):
+        row = self._one("""UPDATE layanan_salon SET nama_layanan=%s,kategori=%s,id_skill_dibutuhkan=%s,
+            harga_dasar=%s,estimasi_durasi_menit=%s WHERE id_layanan=%s RETURNING *""",
+            (body["nama_layanan"],body["kategori"],body["id_skill_dibutuhkan"],body["harga_dasar"],body["estimasi_durasi_menit"],service_id))
+        if not row:
+            raise NotFound("Layanan tidak ditemukan")
+        return row
+
+    def delete_record(self, kind, record_id):
+        import psycopg2
+        table, key = ("karyawan", "id_karyawan") if kind == "staff" else ("layanan_salon", "id_layanan")
+        try:
+            with self._cur() as cur:
+                cur.execute(f"DELETE FROM {table} WHERE {key}=%s RETURNING {key}", (record_id,))
+                if not cur.fetchone():
+                    raise NotFound("Data tidak ditemukan")
+        except psycopg2.errors.ForeignKeyViolation:
+            raise Conflict("Tidak dapat dihapus karena masih terhubung dengan akun, jadwal, atau riwayat transaksi.") from None
+        return {"deleted": record_id}
+
+    def create_staff(self, nama, kontak, role, persentase_komisi):
+        return self._one("""INSERT INTO karyawan (nama,kontak,role,persentase_komisi)
+            VALUES (%s,%s,%s,%s) RETURNING *""", (nama,kontak,role,persentase_komisi))
+
+    def staff_skills(self, employee_id):
+        if not self._one("SELECT id_karyawan FROM karyawan WHERE id_karyawan=%s", (employee_id,)):
+            raise NotFound("Karyawan tidak ditemukan")
+        return {r["id_skill"]: r["level_keahlian"] for r in self._all(
+            "SELECT id_skill,level_keahlian FROM karyawan_skills WHERE id_karyawan=%s", (employee_id,))}
+
+    def save_staff_skills(self, employee_id, skills):
+        with self._cur() as cur:
+            cur.execute("SELECT id_karyawan FROM karyawan WHERE id_karyawan=%s FOR UPDATE", (employee_id,))
+            if not cur.fetchone():
+                raise NotFound("Karyawan tidak ditemukan")
+            cur.execute("DELETE FROM karyawan_skills WHERE id_karyawan=%s", (employee_id,))
+            for skill, level in skills.items():
+                cur.execute("INSERT INTO karyawan_skills (id_karyawan,id_skill,level_keahlian) VALUES (%s,%s,%s)",
+                            (employee_id,skill,level))
+        return skills
 
     def list_users(self):
         return self._all("SELECT id_user,username,role,id_karyawan FROM app_users ORDER BY id_user")

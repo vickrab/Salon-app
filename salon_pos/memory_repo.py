@@ -145,6 +145,67 @@ class MemoryRepository(SalonRepository):
                 self.reservasi[transaction["id_reservasi"]]["status_antrean"] = "Selesai"
             return {"id_transaksi": id_transaksi, "status": "Selesai"}
 
+    def update_employee_account(self, employee_id, username, password_hash):
+        with self._accounts_lock:
+            user = next((u for u in self.users.values() if u["id_karyawan"] == employee_id
+                         and u["role"] in ("employee", "manager")), None)
+            if not user:
+                raise NotFound("Akun karyawan tidak ditemukan")
+            if username in self.users and self.users[username]["id_user"] != user["id_user"]:
+                raise Conflict("Username sudah digunakan")
+            del self.users[user["username"]]
+            user["username"] = username
+            if password_hash:
+                user["password_hash"] = password_hash
+            self.users[username] = user
+            self.sessions = {k:v for k,v in self.sessions.items() if v["id_user"] != user["id_user"]}
+            return next(u for u in self.list_users() if u["id_user"] == user["id_user"])
+
+    def edit_service(self, service_id, body):
+        with self._live_lock:
+            if service_id not in self.layanan:
+                raise NotFound("Layanan tidak ditemukan")
+            self.layanan[service_id].update(body)
+            return dict(self.layanan[service_id])
+
+    def delete_record(self, kind, record_id):
+        with self._live_lock:
+            staff = kind == "staff"
+            records = self.karyawan if staff else self.layanan
+            key = "id_karyawan" if staff else "id_layanan"
+            if record_id not in records:
+                raise NotFound("Data tidak ditemukan")
+            linked = any(r.get(key) == record_id or (staff and r.get("id_manager") == record_id)
+                         for r in self.tugas.values())
+            linked |= any(r.get(key) == record_id for r in (self.users.values() if staff else self.reservasi.values()))
+            if staff:
+                linked |= any(r["id_karyawan"] == record_id for r in self.libur)
+                linked |= any(r.get("id_manager") == record_id for r in self.transaksi.values())
+            if linked:
+                raise Conflict("Tidak dapat dihapus karena masih terhubung dengan akun, jadwal, atau riwayat transaksi.")
+            del records[record_id]
+            if staff:
+                self.skills.pop(record_id,None)
+            return {"deleted":record_id}
+
+    def create_staff(self, nama, kontak, role, persentase_komisi):
+        with self._live_lock:
+            employee_id = max(self.karyawan, default=0) + 1
+            self.add_karyawan(employee_id, nama, role=role, komisi=persentase_komisi)
+            self.karyawan[employee_id]["kontak"] = kontak
+            return dict(self.karyawan[employee_id])
+
+    def staff_skills(self, employee_id):
+        if employee_id not in self.karyawan:
+            raise NotFound("Karyawan tidak ditemukan")
+        return dict(self.skills[employee_id])
+
+    def save_staff_skills(self, employee_id, skills):
+        with self._live_lock:
+            self.staff_skills(employee_id)
+            self.skills[employee_id] = dict(skills)
+            return dict(skills)
+
     def list_users(self):
         return [{k: u[k] for k in ("id_user", "username", "role", "id_karyawan")} for u in self.users.values()]
 
